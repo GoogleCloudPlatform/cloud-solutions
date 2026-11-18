@@ -337,20 +337,31 @@ API를 호출하여 표준 파라미터(<code>returned_status = 'Returned'</code
     `o.status` 는 `'Complete'` 이고 `e_item.refund_trace_id` 는 `NULL` 인
     상태입니다.
 
-### 2c. BigQuery Studio에서 ActionLineageGraph 스키마 확인
+### 2c. BigQuery Studio에서 ActionLineageGraph 및 Data Boost 연결 확인
+
+BigQuery의 `soa_action_lineage` 데이터세트는 4개의 추가 전용(Append-only) 테이블에
+불변 에이전트 감사 기록을 저장하고 이를 무복사(Zero-copy) ISO GQL 속성 그래프인
+**`ActionLineageGraph`** 로 투영하며, 리전별 **Cloud Spanner Data Boost** 외부
+연결을 통해 별도의 ETL 파이프라인 없이 실시간 Cloud Spanner 데이터를 연합
+조회합니다.
 
 <!-- markdownlint-disable MD013 -->
 1.  Google Cloud Console 탐색 메뉴에서 **BigQuery** → **Studio** 로 이동합니다.
 1.  왼쪽 **Explorer** 창에서 프로젝트를 펼치고 **`soa_action_lineage`**
-    데이터세트를 열어 봅니다.
-1.  **Tables** 아래의 4개 계보 테이블(`agent_sessions`, `workflow_nodes`,
-    `policy_evaluations`, `agent_actions`), **Graphs** 메뉴 항목 아래의 속성
-    그래프 **`ActionLineageGraph`**, 그리고 **Connections** 아래의
+    데이터세트를 클릭합니다. **Tables** 탭에서 에이전트 실행 단계별 기록을 저장하는
+    4개 추가 전용 계보 테이블(`agent_sessions`, `workflow_nodes`,
+    `policy_evaluations`, `agent_actions`)을 살펴봅니다.
+1.  `soa_action_lineage` 화면에서 **Graphs** 탭으로 전환한 뒤
+    **`ActionLineageGraph`** 를 클릭해 시각화된 그래프 스키마(`agent_sessions` →
+    `workflow_nodes` → `policy_evaluations` → `agent_actions`)와 노드·엣지 속성
+    정의를 확인합니다.
+1.  왼쪽 **Explorer** 창에서 프로젝트 아래(`soa_action_lineage` 위쪽)의
+    **Connections** 폴더를 펼치고 외부 연결
     **<ql-variable key="project_0.startup_script.gcp_region" placeholder="us-central1"></ql-variable>.spanner-data-boost**
-    연결이 준비되어 있는지 점검합니다.
-1.  **Graphs** → **`ActionLineageGraph`** 를 클릭해 Google Cloud Console에서
-    시각화된 그래프 스키마(`agent_sessions` → `workflow_nodes` →
-    `policy_evaluations` → `agent_actions`)와 노드·엣지 속성 정보를 확인합니다.
+    (예: `us-central1.spanner-data-boost`, 앞의 리전 접두사는 배포된 리전에 따라
+    달라질 수 있음)를 확인합니다. 작업 6에서 BigQuery는 이 연결을 사용해 격리된
+    서버리스 Data Boost 컴퓨팅 위에서 `ActionLineageGraph` 감사 기록과 실시간
+    Cloud Spanner 상태를 조인합니다.
 
 <!-- markdownlint-enable MD013 -->
 
@@ -600,10 +611,15 @@ Cloud Spanner의 실제 주문 행은 변경하지 않습니다.
       max_refunds_100d, return_window_days, restriction_action;
     ```
 
-1.  **UI 2 (`/console`)** 의 탭 2 (**2. BigQuery Action Lineage Graph**) 에서 **Run
-    Query** 를 클릭하거나 **BigQuery Studio** 에서 다음 SQL 쿼리를 실행해
-    `target_order_id = 90124` 에 기록된 Turn 1 (`PENDING_CONFIRMATION`)과
-    Turn 2 (`APPROVED`) 두 건의 실행 계보를 모두 조회합니다.
+1.  **UI 2 (`/console`)** 의 탭 2 (**2. BigQuery Action Lineage Graph**) 로 전환해
+    **Run Query** 를 클릭합니다. 1단계에서 Turn 2의 `trace_id` 가 선택된 상태로
+    UI 2를 열었기 때문에 프리셋 쿼리의 `WHERE s.trace_id = '...'` 조건이 해당
+    `APPROVED` 실행 1건만 반환합니다(에디터에서 `WHERE s.trace_id = '...'` 줄을
+    주석 처리하거나 왼쪽 **실시간 환불 요청 피드** 에서 `PENDING_CONFIRMATION`
+    항목을 클릭하면 Turn 1도 확인할 수 있습니다).
+1.  `target_order_id = 90124` 에 기록된 Turn 1 (`PENDING_CONFIRMATION`)과 Turn 2
+    (`APPROVED`) 두 건의 실행 계보를 나란히 비교하려면 **BigQuery Studio** 에서(또는
+    **UI 2** 탭 2에 붙여넣어) 다음 SQL 쿼리를 실행합니다.
 
     ```sql
     -- 목적: 주문 90124에 기록된 Turn 1(PENDING_CONFIRMATION) 및 Turn 2(APPROVED)
@@ -639,13 +655,20 @@ Cloud Spanner의 실제 주문 행은 변경하지 않습니다.
     ```
 
 <ql-infobox>
-<strong>참고:</strong> Google Cloud 프로젝트에 BigQuery Enterprise
-예약(Reservation)이 연결된 경우 <strong>UI 2 (<code>/console</code>)</strong> 탭
-2에 표시되는 ISO GQL
+<strong>턴별 <code>AgentSession</code> ID 분리 및 BigQuery 실행 모드:</strong> 각
+<code>AgentSession</code> 행(기본 키 <code>trace_id</code>)은 전체 브라우저 채팅창이
+아니라 단일 5단계 ADK 2.0 워크플로 실행(1개 턴)을 나타냅니다. Turn 1
+(<code>PENDING_CONFIRMATION</code>)과 Turn 2 (<code>APPROVED</code>)에 서로 다른
+<code>trace_id</code> 를 부여함으로써 Cloud Spanner의
+<code>order_items.refund_trace_id</code> 가 실제 데이터를 변경한 Turn 2 실행과
+<code>1:1</code> 로 정확히 매핑되며 동일 주문의 모든 턴은
+<code>(customer_id, target_order_id)</code> 로 연결됩니다. 또한 Google Cloud
+프로젝트에 BigQuery Enterprise 예약(Reservation)이 연결된 경우 <strong>UI 2
+(<code>/console</code>)</strong> 탭 2의 ISO GQL
 <code>FROM GRAPH_TABLE(soa_action_lineage.ActionLineageGraph MATCH ...)</code>
-쿼리도 직접 실행할 수 있습니다. 기본 온디맨드 과금(<code>gcpfree</code>)
-환경에서는 UI 2가 위와 동일한 파라미터화된 SQL <code>JOIN</code> 쿼리로 자동
-전환해 실행합니다.
+쿼리를 직접 실행할 수 있으며 기본 온디맨드 과금(<code>gcpfree</code>) 환경에서는
+UI 2가 위와 동일한 파라미터화된 SQL <code>JOIN</code> 쿼리로 자동 전환해
+실행합니다.
 </ql-infobox>
 
 ## 작업 4. 활동 2: Customer B 반품 한도 초과 거절 (`STANDARD` 등급)
@@ -764,19 +787,76 @@ Studio**, **UI 2 (`/console`)** 에서 변경 차단 상태와 거절 계보를 
 
 ### 4d. UI 2 및 BigQuery Studio에서 거절 계보 검증
 
+`ActionLineageGraph` 의 각 턴에는 Step 4가 수행한 실제 운영 조치를 나타내는
+`AgentAction` 노드가 기록됩니다. Turn 1은 정식 거절을 기록하기 전에 Customer B가
+`ORD-90588` 주문 정보를 확인하도록 대기하는 `AWAIT_CUSTOMER_CONFIRMATION`
+(`PENDING_CONFIRMATION`)을 기록하며, Turn 2는 Step 3가 일반 등급 한도 초과
+(`12 >= 10`)로 실패한 뒤 Step 4가 Cloud Spanner 쓰기 작업을 차단했음을 증명하는
+`BLOCK_SPANNER_MUTATION` (`DENIED`)을 기록합니다.
+
+<!-- markdownlint-disable MD013 -->
 1.  **UI 2 (`/console`)** 의 탭 2 (**2. BigQuery Action Lineage Graph**) 로
     전환한 뒤 **`Activity 2: ActionLineageGraph GQL (Denial)`** 프리셋 버튼(또는
     **`Standard SQL JOIN Equivalent (On-Demand Fallback)`**)을 선택하고 **Run
-    Query** 를 클릭합니다.
-1.  선택 사항으로 **BigQuery Studio** 에서 작업 3d의 BigQuery SQL 쿼리 `WHERE`
-    절을 `WHERE s.customer_id = 2048 AND s.target_order_id = 90588` 로 변경하고
-    `SELECT` 절에 `act.rejection_reason` 을 추가해 실행하면 Turn 1
-    (`PENDING_CONFIRMATION`)과 Turn 2 (`DENIED`) 감사 행을 직접 조회할 수
-    있습니다.
-1.  `ActionLineageGraph` 에 `catalog_term_id = 'rolling-100d-refund-count'`,
-    `prior_refund_count_100d = 12`, `max_refunds_100d = 10`, `evaluation_result
-    = 'FAIL'`, `action_type = 'BLOCK_SPANNER_MUTATION'`, `decision_status =
-    'DENIED'` 와 함께 상세 `rejection_reason` 이 기록되었는지 확인합니다.
+    Query** 를 클릭합니다. UI 2가 Customer B의 Turn 2 `trace_id` 에 바인딩되어
+    있으므로 쿼리 에디터 바로 아래 결과 테이블에 차단된 `BLOCK_SPANNER_MUTATION`
+    (`DENIED`) 레코드와 `rejection_reason` 이 표시됩니다.
+1.  Google Cloud Console에서 Turn 1 (`PENDING_CONFIRMATION`)과 Turn 2 (`DENIED`)
+    두 건의 실행 계보를 나란히 확인하려면 **BigQuery Studio** 브라우저 탭으로
+    전환하고 에디터 탭 바의 **+** (**SQL 쿼리**) 아이콘을 클릭해 새 쿼리 창을 연 뒤
+    다음 SQL 쿼리를 실행합니다.
+
+    ```sql
+    -- 목적: 일반 등급 Customer B의 주문 90588에 기록된 Turn 1(PENDING_CONFIRMATION) 및
+    --   Turn 2(DENIED) 에이전트 의사결정 계보를 감사합니다.
+    -- 실행 대상: BigQuery (ActionLineageGraph의 기반인 soa_action_lineage 데이터세트).
+    -- 동작 방식: customer_id = 2048 및 target_order_id = 90588 조건으로 agent_sessions ->
+    --   workflow_nodes -> policy_evaluations -> agent_actions 테이블을 조인합니다.
+    -- 수집 정보: 세션 trace_id, Knowledge Catalog 용어(rolling-100d-refund-count),
+    --   반품 횟수 대 허용 한도(12 대 10), FAIL 평가 결과, 차단된 action_type, decision_status 및 거절 사유.
+    SELECT
+      s.trace_id,
+      s.customer_id,
+      s.target_order_id,
+      n.node_name,
+      pe.catalog_term_id,
+      pe.policy_name,
+      pe.observed_refunds_100d AS prior_refund_count_100d,
+      pe.max_refunds_100d,
+      pe.evaluation_result,
+      act.action_type,
+      act.decision_status,
+      act.rejection_reason,
+      act.created_at AS committed_at
+    FROM `soa_action_lineage.agent_sessions` AS s
+    JOIN `soa_action_lineage.workflow_nodes` AS n
+      ON s.trace_id = n.trace_id AND n.node_name = 'evaluate_spanner_policy'
+    JOIN `soa_action_lineage.policy_evaluations` AS pe
+      ON n.node_exec_id = pe.node_exec_id
+    JOIN `soa_action_lineage.agent_actions` AS act
+      ON pe.eval_id = act.eval_id
+    WHERE s.customer_id = 2048
+      AND s.target_order_id = 90588
+    ORDER BY s.started_at DESC;
+    ```
+
+1.  **BigQuery Studio** 화면 하단의 **쿼리 결과(Query results)** 창에서(필요하면
+    가로로 스크롤하여) 최신순으로 정렬된 두 개의 행을 확인합니다. 첫 번째 행(Turn 2)에는
+    `catalog_term_id = 'rolling-100d-refund-count'`, `prior_refund_count_100d =
+    12`, `max_refunds_100d = 10`, `evaluation_result = 'FAIL'`, `action_type =
+    'BLOCK_SPANNER_MUTATION'`, `decision_status = 'DENIED'` 와 상세
+    `rejection_reason` 이 기록되어 있고, 두 번째 행(Turn 1)에는 `action_type =
+    'AWAIT_CUSTOMER_CONFIRMATION'` 과 `decision_status =
+    'PENDING_CONFIRMATION'` 이 기록되어 있는지 확인합니다.
+
+    <ql-code-block language="plaintext" output>
+    trace_id       | catalog_term_id           | prior_refund_count_100d | max_refunds_100d | evaluation_result | action_type                 | decision_status      | rejection_reason
+    ---------------+---------------------------+-------------------------+------------------+-------------------+-----------------------------+----------------------+-------------------------------------------------------------------------------
+    trace-e5f6a7b8 | rolling-100d-refund-count | 12                      | 10               | FAIL              | BLOCK_SPANNER_MUTATION      | DENIED               | Customer (STANDARD tier) already has 12 returned items in the last 100 days (limit: 10).
+    trace-b1c2d3e4 | rolling-100d-refund-count | 12                      | 10               | FAIL              | AWAIT_CUSTOMER_CONFIRMATION | PENDING_CONFIRMATION | NULL
+    </ql-code-block>
+
+<!-- markdownlint-enable MD013 -->
 
 ## 작업 5. 활동 3: Knowledge Catalog 기반 Customer C VIP 등급 환불 승인 (`VIP` 등급)
 
@@ -897,18 +977,77 @@ Customer B와 같이 최근 100일 반품 수가 `12` 건이지만, **Knowledge 
 
 ### 5d. UI 2 및 BigQuery Studio에서 VIP 승인 계보 검증
 
+`ActionLineageGraph` 의 각 턴에 기록된 `AgentAction` 노드는 Step 4가 수행한 실제
+운영 조치를 보여줍니다. Turn 1은 VIP 정책 적격 여부(`12 < 20`)만 검증한 뒤 Cloud
+Spanner 데이터를 변경하지 않고 대기하는 `AWAIT_CUSTOMER_CONFIRMATION`
+(`PENDING_CONFIRMATION`)을 기록하며, Turn 2는 Customer C의 최종 확인 후 원자적
+Cloud Spanner DML 트랜잭션으로 `ORD-90910` 을 `Returned` 상태로 커밋한
+`COMMIT_SPANNER_REFUND` (`APPROVED`)를 기록합니다.
+
+<!-- markdownlint-disable MD013 -->
 1.  **UI 2 (`/console`)** 의 탭 2 (**2. BigQuery Action Lineage Graph**) 로
     전환한 뒤 **`Activity 1 & 3: ActionLineageGraph GQL (Approval)`** 프리셋
     버튼(또는 **`Standard SQL JOIN Equivalent (On-Demand Fallback)`**)을
-    선택하고 **Run Query** 를 클릭합니다.
-1.  선택 사항으로 **BigQuery Studio** 에서 작업 3d의 BigQuery SQL 쿼리 `WHERE`
-    절을 `WHERE s.customer_id = 3072 AND s.target_order_id = 90910` 으로 변경해
-    실행하면 Turn 1 (`PENDING_CONFIRMATION`)과 Turn 2 (`APPROVED`) 두 건의 실행
-    계보를 직접 확인할 수 있습니다.
-1.  `ActionLineageGraph` 에 `catalog_term_id = 'customer-loyalty-tier'`,
+    선택하고 **Run Query** 를 클릭합니다. UI 2가 Customer C의 Turn 2
+    `trace_id` 에 바인딩되어 있으므로 쿼리 에디터 바로 아래 결과 테이블에 확정된
+    `COMMIT_SPANNER_REFUND` (`APPROVED`) 레코드가 표시됩니다.
+1.  Google Cloud Console에서 Turn 1 (`PENDING_CONFIRMATION`)과 Turn 2
+    (`APPROVED`) 두 건의 실행 계보를 나란히 확인하려면 **BigQuery Studio**
+    브라우저 탭으로 전환하고 에디터 탭 바의 **+** (**SQL 쿼리**) 아이콘을 클릭해 새
+    쿼리 창을 연 뒤 다음 SQL 쿼리를 실행합니다.
+
+    ```sql
+    -- 목적: VIP 등급 Customer C의 주문 90910에 기록된 Turn 1(PENDING_CONFIRMATION) 및
+    --   Turn 2(APPROVED) 에이전트 의사결정 계보를 감사합니다.
+    -- 실행 대상: BigQuery (ActionLineageGraph의 기반인 soa_action_lineage 데이터세트).
+    -- 동작 방식: customer_id = 3072 및 target_order_id = 90910 조건으로 agent_sessions ->
+    --   workflow_nodes -> policy_evaluations -> agent_actions 테이블을 조인합니다.
+    -- 수집 정보: 세션 trace_id, 거버넌스 Knowledge Catalog 용어(customer-loyalty-tier),
+    --   VIP 반품 횟수 대 허용 한도(12 대 20), PASS 평가 결과, 턴별 action_type 및 decision_status.
+    SELECT
+      s.trace_id,
+      s.customer_id,
+      s.target_order_id,
+      n.node_name,
+      pe.catalog_term_id,
+      pe.policy_name,
+      pe.observed_refunds_100d AS prior_refund_count_100d,
+      pe.max_refunds_100d,
+      pe.evaluation_result,
+      act.action_type,
+      act.decision_status,
+      act.created_at AS committed_at
+    FROM `soa_action_lineage.agent_sessions` AS s
+    JOIN `soa_action_lineage.workflow_nodes` AS n
+      ON s.trace_id = n.trace_id AND n.node_name = 'evaluate_spanner_policy'
+    JOIN `soa_action_lineage.policy_evaluations` AS pe
+      ON n.node_exec_id = pe.node_exec_id
+    JOIN `soa_action_lineage.agent_actions` AS act
+      ON pe.eval_id = act.eval_id
+    WHERE s.customer_id = 3072
+      AND s.target_order_id = 90910
+    ORDER BY s.started_at DESC;
+    ```
+
+1.  **BigQuery Studio** 화면 하단의 **쿼리 결과(Query results)** 창에서(필요하면
+    가로로 스크롤하여) 최신순으로 정렬된 두 개의 행을 확인합니다. 첫 번째 행(Turn 2)에는
+    작업 4의 `'rolling-100d-refund-count'` 대신 Knowledge Catalog의 VIP 등급 계약이
+    적용되었음을 증명하는 `catalog_term_id = 'customer-loyalty-tier'` 와 함께
     `prior_refund_count_100d = 12`, `max_refunds_100d = 20`, `evaluation_result
     = 'PASS'`, `action_type = 'COMMIT_SPANNER_REFUND'`, `decision_status =
-    'APPROVED'` 가 정확히 기록되었는지 확인합니다.
+    'APPROVED'` 가 기록되어 있고(`trace_id` 는 작업 5b에서 Cloud Spanner에 기록된
+    `refund_trace_id` 와 일치), 두 번째 행(Turn 1)에는 `action_type =
+    'AWAIT_CUSTOMER_CONFIRMATION'` 과 `decision_status =
+    'PENDING_CONFIRMATION'` 이 기록되어 있는지 확인합니다.
+
+    <ql-code-block language="plaintext" output>
+    trace_id       | catalog_term_id       | prior_refund_count_100d | max_refunds_100d | evaluation_result | action_type                 | decision_status
+    ---------------+-----------------------+-------------------------+------------------+-------------------+-----------------------------+---------------------
+    trace-c3d4e5f6 | customer-loyalty-tier | 12                      | 20               | PASS              | COMMIT_SPANNER_REFUND       | APPROVED
+    trace-f7a8b9c0 | customer-loyalty-tier | 12                      | 20               | PASS              | AWAIT_CUSTOMER_CONFIRMATION | PENDING_CONFIRMATION
+    </ql-code-block>
+
+<!-- markdownlint-enable MD013 -->
 
 ## 작업 6. 활동 4: Spanner Data Boost 교차 엔진 연합 감사 쿼리 실행
 

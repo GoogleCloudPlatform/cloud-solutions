@@ -312,21 +312,34 @@ ISO GQL property graph named **`OperationalContextGraph`**.
     **Table** view. Notice that `o.status` is currently `'Complete'` and
     `e_item.refund_trace_id` is `NULL`.
 
-### 2c. Inspect ActionLineageGraph in BigQuery Studio
+### 2c. Inspect ActionLineageGraph and Spanner Data Boost in BigQuery Studio
+
+In BigQuery, the `soa_action_lineage` dataset stores immutable agent audit
+records across four append-only tables and projects them as a zero-copy ISO GQL
+property graph named **`ActionLineageGraph`**, while a regional **Cloud Spanner
+Data Boost** external connection bridges BigQuery to live Cloud Spanner data
+without ETL pipelines.
 
 <!-- markdownlint-disable MD013 -->
 1.  In the Google Cloud Console navigation menu, go to **BigQuery** >
     **Studio**.
-1.  In the **Explorer** pane, expand your project and expand the dataset
-    **`soa_action_lineage`**.
-1.  Observe the four lineage tables (`agent_sessions`, `workflow_nodes`,
-    `policy_evaluations`, `agent_actions`) under **Tables**, the property graph
-    **`ActionLineageGraph`** under the **Graphs** menu item, and the external
-    connection **<ql-variable key="project_0.startup_script.gcp_region" placeholder="us-central1"></ql-variable>.spanner-data-boost** under **Connections**.
-1.  Click **Graphs** > **`ActionLineageGraph`** to inspect the visualized graph
-    schema (`agent_sessions` → `workflow_nodes` → `policy_evaluations` →
-    `agent_actions`) and node/edge property definitions in the Google Cloud
-    Console.
+1.  In the left **Explorer** pane, expand your project and click the
+    **`soa_action_lineage`** dataset. On the **Tables** tab, observe the four
+    append-only lineage tables (`agent_sessions`, `workflow_nodes`,
+    `policy_evaluations`, and `agent_actions`) that record each step of an agent
+    turn.
+1.  Switch to the **Graphs** tab in `soa_action_lineage` and click
+    **`ActionLineageGraph`** to inspect the visualized graph schema
+    (`agent_sessions` → `workflow_nodes` → `policy_evaluations` →
+    `agent_actions`) and its node and edge property definitions.
+1.  In the left **Explorer** pane under your project (above
+    `soa_action_lineage`), expand **Connections** and locate the external
+    connection
+    **<ql-variable key="project_0.startup_script.gcp_region" placeholder="us-central1"></ql-variable>.spanner-data-boost**
+    (for example, `us-central1.spanner-data-boost`—the region prefix varies
+    depending on your deployment region). In Task 6, BigQuery uses this
+    connection to federate `ActionLineageGraph` audit traces with live Cloud
+    Spanner state on isolated serverless Data Boost compute.
 
 <!-- markdownlint-enable MD013 -->
 
@@ -578,9 +591,14 @@ without updating any row in Cloud Spanner.
     ```
 
 1.  Switch to Tab 2 (**2. BigQuery Action Lineage Graph**) in **UI 2
-    (`/console`)** and click **Run Query**, or open **BigQuery Studio** and run
-    the following query to inspect both the `PENDING_CONFIRMATION` (Turn 1) and
-    `APPROVED` (Turn 2) lineage traces recorded for `target_order_id = 90124`:
+    (`/console`)** and click **Run Query**. Because Step 1 opened UI 2 bound to
+    Turn 2's `trace_id`, the preset query filters on `WHERE s.trace_id = '...'`
+    and returns that single `APPROVED` trace (you can comment out `WHERE
+    s.trace_id = '...'` in the editor or click the `PENDING_CONFIRMATION` item
+    in the left **Live Refund Request Feed** to inspect Turn 1).
+1.  To view both Turn 1 (`PENDING_CONFIRMATION`) and Turn 2 (`APPROVED`) side
+    by side across `target_order_id = 90124`, open **BigQuery Studio** (or paste
+    into Tab 2 of **UI 2**) and run the following SQL query:
 
     ```sql
     -- Purpose: Audit the append-only agent decision lineage for Customer A's
@@ -617,12 +635,21 @@ without updating any row in Cloud Spanner.
     ```
 
 <ql-infobox>
-<strong>Note:</strong> If your Google Cloud project has a BigQuery Enterprise
-reservation attached, you can also run the ISO GQL
-<code>FROM GRAPH_TABLE(soa_action_lineage.ActionLineageGraph MATCH ...)</code>
-query shown in Tab 2 of <strong>UI 2 (<code>/console</code>)</strong>. On
-standard on-demand billing (<code>gcpfree</code>), UI 2 automatically falls
-back to the equivalent parameterized SQL <code>JOIN</code> above.
+<strong>Per-Turn <code>AgentSession</code> IDs and BigQuery Execution
+Modes:</strong> Each <code>AgentSession</code> row (keyed by
+<code>trace_id</code>) represents a single 5-node ADK 2.0 workflow execution
+rather than the entire browser chat thread. Giving Turn 1
+(<code>PENDING_CONFIRMATION</code>) and Turn 2 (<code>APPROVED</code>) distinct
+<code>trace_id</code> values ensures Cloud Spanner's
+<code>order_items.refund_trace_id</code> maps <code>1:1</code> to the exact
+Turn 2 execution that mutated the order, while <code>(customer_id,
+target_order_id)</code> links all turns for that order. Also, if your Google
+Cloud project has a BigQuery Enterprise reservation attached, you can run the
+ISO GQL <code>FROM GRAPH_TABLE(soa_action_lineage.ActionLineageGraph MATCH
+...)</code> query shown in Tab 2 of <strong>UI 2
+(<code>/console</code>)</strong>; on standard on-demand billing
+(<code>gcpfree</code>), UI 2 automatically falls back to the parameterized SQL
+<code>JOIN</code> above.
 </ql-infobox>
 
 ## Task 4. Activity 2: Customer B policy denial (`STANDARD` tier)
@@ -742,19 +769,79 @@ workflow blocks the database update in Step 4 based on the graph query result.
 
 ### 4d. Inspect the rejection lineage in UI 2 and BigQuery Studio
 
+In `ActionLineageGraph`, each turn records an `AgentAction` node explaining what
+operational step the workflow took: Turn 1 logs `AWAIT_CUSTOMER_CONFIRMATION`
+(`PENDING_CONFIRMATION`) while asking Customer B to confirm `ORD-90588` before
+recording a formal rejection, and Turn 2 logs `BLOCK_SPANNER_MUTATION`
+(`DENIED`) to prove Step 4 blocked any Cloud Spanner write after Step 3 failed
+the Standard return cap (`12 >= 10`).
+
+<!-- markdownlint-disable MD013 -->
 1.  Switch to Tab 2 (**2. BigQuery Action Lineage Graph**) in **UI 2
     (`/console`)**, click the **`Activity 2: ActionLineageGraph GQL (Denial)`**
     preset button (or **`Standard SQL JOIN Equivalent (On-Demand Fallback)`**),
-    and click **Run Query**.
-1.  Optionally, re-run the BigQuery SQL query from Task 3d in **BigQuery
-    Studio** with `WHERE s.customer_id = 2048 AND s.target_order_id = 90588`
-    (also adding `act.rejection_reason` to the `SELECT` list) to inspect both
-    the Turn 1 (`PENDING_CONFIRMATION`) and Turn 2 (`DENIED`) audit rows.
-1.  Verify that `ActionLineageGraph` records `catalog_term_id =
+    and click **Run Query**. Because UI 2 is bound to Customer B's Turn 2
+    `trace_id`, the results table directly below the query editor displays the
+    confirmed `BLOCK_SPANNER_MUTATION` (`DENIED`) record and its
+    `rejection_reason`.
+1.  To inspect both Turn 1 (`PENDING_CONFIRMATION`) and Turn 2 (`DENIED`) side
+    by side in the Google Cloud Console, switch to your **BigQuery Studio**
+    browser tab, click the **+** (**SQL query**) icon in the editor tab bar,
+    and run the following SQL query:
+
+    ```sql
+    -- Purpose: Audit both Turn 1 (PENDING_CONFIRMATION) and Turn 2 (DENIED)
+    --   lineage traces for Standard Customer B's Order 90588 in BigQuery.
+    -- Target Engine: BigQuery (soa_action_lineage dataset backing ActionLineageGraph).
+    -- How It Works: Joins agent_sessions -> workflow_nodes -> policy_evaluations
+    --   -> agent_actions for customer_id = 2048 and target_order_id = 90588.
+    -- Information Gathered: Session trace_id, governed Knowledge Catalog term
+    --   (rolling-100d-refund-count), return count vs. cap (12 vs. 10), FAIL
+    --   evaluation_result, blocked action_type, decision_status, and rejection_reason.
+    SELECT
+      s.trace_id,
+      s.customer_id,
+      s.target_order_id,
+      n.node_name,
+      pe.catalog_term_id,
+      pe.policy_name,
+      pe.observed_refunds_100d AS prior_refund_count_100d,
+      pe.max_refunds_100d,
+      pe.evaluation_result,
+      act.action_type,
+      act.decision_status,
+      act.rejection_reason,
+      act.created_at AS committed_at
+    FROM `soa_action_lineage.agent_sessions` AS s
+    JOIN `soa_action_lineage.workflow_nodes` AS n
+      ON s.trace_id = n.trace_id AND n.node_name = 'evaluate_spanner_policy'
+    JOIN `soa_action_lineage.policy_evaluations` AS pe
+      ON n.node_exec_id = pe.node_exec_id
+    JOIN `soa_action_lineage.agent_actions` AS act
+      ON pe.eval_id = act.eval_id
+    WHERE s.customer_id = 2048
+      AND s.target_order_id = 90588
+    ORDER BY s.started_at DESC;
+    ```
+
+1.  In the **Query results** pane at the bottom of **BigQuery Studio** (scroll
+    horizontally across the columns if needed), inspect the two returned rows
+    ordered newest-first: Row 1 (Turn 2) records `catalog_term_id =
     'rolling-100d-refund-count'`, `prior_refund_count_100d = 12`,
     `max_refunds_100d = 10`, `evaluation_result = 'FAIL'`, `action_type =
-    'BLOCK_SPANNER_MUTATION'`, and `decision_status = 'DENIED'` alongside the
-    `rejection_reason`.
+    'BLOCK_SPANNER_MUTATION'`, `decision_status = 'DENIED'`, and the exact
+    `rejection_reason`, while Row 2 (Turn 1) records `action_type =
+    'AWAIT_CUSTOMER_CONFIRMATION'` and `decision_status =
+    'PENDING_CONFIRMATION'`.
+
+    <ql-code-block language="plaintext" output>
+    trace_id       | catalog_term_id           | prior_refund_count_100d | max_refunds_100d | evaluation_result | action_type                 | decision_status      | rejection_reason
+    ---------------+---------------------------+-------------------------+------------------+-------------------+-----------------------------+----------------------+-------------------------------------------------------------------------------
+    trace-e5f6a7b8 | rolling-100d-refund-count | 12                      | 10               | FAIL              | BLOCK_SPANNER_MUTATION      | DENIED               | Customer (STANDARD tier) already has 12 returned items in the last 100 days (limit: 10).
+    trace-b1c2d3e4 | rolling-100d-refund-count | 12                      | 10               | FAIL              | AWAIT_CUSTOMER_CONFIRMATION | PENDING_CONFIRMATION | NULL
+    </ql-code-block>
+
+<!-- markdownlint-enable MD013 -->
 
 ## Task 5. Activity 3: Customer C VIP approval via Knowledge Catalog (`VIP`)
 
@@ -874,18 +961,79 @@ profile to <code>COND-REFUND-VIP-100D-30D</code>
 
 ### 5d. Inspect the VIP approval lineage in UI 2 and BigQuery Studio
 
+In `ActionLineageGraph`, each turn's `AgentAction` node records what operational
+action Step 4 executed: Turn 1 logs `AWAIT_CUSTOMER_CONFIRMATION`
+(`PENDING_CONFIRMATION`) after verifying VIP policy eligibility (`12 < 20`)
+without mutating Cloud Spanner, and Turn 2 logs `COMMIT_SPANNER_REFUND`
+(`APPROVED`) after executing the atomic Cloud Spanner DML transaction that
+updated `ORD-90910` to `Returned`.
+
+<!-- markdownlint-disable MD013 -->
 1.  Switch to Tab 2 (**2. BigQuery Action Lineage Graph**) in **UI 2
     (`/console`)**, click the **`Activity 1 & 3: ActionLineageGraph GQL
     (Approval)`** preset button (or **`Standard SQL JOIN Equivalent (On-Demand
-    Fallback)`**), and click **Run Query**.
-1.  Optionally, re-run the BigQuery SQL query from Task 3d in **BigQuery
-    Studio** with `WHERE s.customer_id = 3072 AND s.target_order_id = 90910` to
-    inspect both the Turn 1 (`PENDING_CONFIRMATION`) and Turn 2 (`APPROVED`)
-    lineage traces.
-1.  Verify that `ActionLineageGraph` attributes the approval to `catalog_term_id
-    = 'customer-loyalty-tier'` with `prior_refund_count_100d = 12`,
-    `max_refunds_100d = 20`, `evaluation_result = 'PASS'`, `action_type =
-    'COMMIT_SPANNER_REFUND'`, and `decision_status = 'APPROVED'`.
+    Fallback)`**), and click **Run Query**. Because UI 2 is bound to Customer
+    C's Turn 2 `trace_id`, the results table directly below the query editor
+    displays the confirmed `COMMIT_SPANNER_REFUND` (`APPROVED`) record.
+1.  To inspect both Turn 1 (`PENDING_CONFIRMATION`) and Turn 2 (`APPROVED`) side
+    by side in the Google Cloud Console, switch to your **BigQuery Studio**
+    browser tab, click the **+** (**SQL query**) icon in the editor tab bar,
+    and run the following SQL query:
+
+    ```sql
+    -- Purpose: Audit both Turn 1 (PENDING_CONFIRMATION) and Turn 2 (APPROVED)
+    --   lineage traces for VIP Customer C's Order 90910 in BigQuery.
+    -- Target Engine: BigQuery (soa_action_lineage dataset backing ActionLineageGraph).
+    -- How It Works: Joins agent_sessions -> workflow_nodes -> policy_evaluations
+    --   -> agent_actions for customer_id = 3072 and target_order_id = 90910.
+    -- Information Gathered: Session trace_id, governed Knowledge Catalog term
+    --   (customer-loyalty-tier), VIP refund count vs. cap (12 vs. 20), PASS
+    --   evaluation_result, and Turn 1 vs. Turn 2 action_type and decision_status.
+    SELECT
+      s.trace_id,
+      s.customer_id,
+      s.target_order_id,
+      n.node_name,
+      pe.catalog_term_id,
+      pe.policy_name,
+      pe.observed_refunds_100d AS prior_refund_count_100d,
+      pe.max_refunds_100d,
+      pe.evaluation_result,
+      act.action_type,
+      act.decision_status,
+      act.created_at AS committed_at
+    FROM `soa_action_lineage.agent_sessions` AS s
+    JOIN `soa_action_lineage.workflow_nodes` AS n
+      ON s.trace_id = n.trace_id AND n.node_name = 'evaluate_spanner_policy'
+    JOIN `soa_action_lineage.policy_evaluations` AS pe
+      ON n.node_exec_id = pe.node_exec_id
+    JOIN `soa_action_lineage.agent_actions` AS act
+      ON pe.eval_id = act.eval_id
+    WHERE s.customer_id = 3072
+      AND s.target_order_id = 90910
+    ORDER BY s.started_at DESC;
+    ```
+
+1.  In the **Query results** pane at the bottom of **BigQuery Studio** (scroll
+    horizontally across the columns if needed), inspect the two returned rows
+    ordered newest-first: Row 1 (Turn 2) records `catalog_term_id =
+    'customer-loyalty-tier'` (rather than `'rolling-100d-refund-count'` in Task
+    4, proving Knowledge Catalog's VIP loyalty tier contract unlocked the higher
+    cap), `prior_refund_count_100d = 12`, `max_refunds_100d = 20`,
+    `evaluation_result = 'PASS'`, `action_type = 'COMMIT_SPANNER_REFUND'`, and
+    `decision_status = 'APPROVED'` (with `trace_id` matching the
+    `refund_trace_id` written to Cloud Spanner in Task 5b), while Row 2 (Turn 1)
+    records `action_type = 'AWAIT_CUSTOMER_CONFIRMATION'` and `decision_status =
+    'PENDING_CONFIRMATION'`.
+
+    <ql-code-block language="plaintext" output>
+    trace_id       | catalog_term_id       | prior_refund_count_100d | max_refunds_100d | evaluation_result | action_type                 | decision_status
+    ---------------+-----------------------+-------------------------+------------------+-------------------+-----------------------------+---------------------
+    trace-b2c3d4e5 | customer-loyalty-tier | 12                      | 20               | PASS              | COMMIT_SPANNER_REFUND       | APPROVED
+    trace-f7a8b9c0 | customer-loyalty-tier | 12                      | 20               | PASS              | AWAIT_CUSTOMER_CONFIRMATION | PENDING_CONFIRMATION
+    </ql-code-block>
+
+<!-- markdownlint-enable MD013 -->
 
 ## Task 6. Activity 4: Cross-engine federated audit with Spanner Data Boost
 
