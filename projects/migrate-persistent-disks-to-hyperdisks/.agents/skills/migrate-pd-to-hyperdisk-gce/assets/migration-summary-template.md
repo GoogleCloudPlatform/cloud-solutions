@@ -14,15 +14,19 @@
 
 ## Cutover summary and status
 
-- **Migration timestamp (`RUN_TS`, UTC):** `<run-ts-utc>`
+- **Migration timestamp (`RUN_TS`) in Coordinated Universal Time (UTC):**
+  `<run-ts-utc>`
 - **Google Cloud project ID:** `<project-id>`
 - **Region and zone:** `<region>` / `<zone>`
-- **Source Gen2 VM name and status:** `<source-vm>` (`TERMINATED`)
-- **Target Gen4 VM name and status:** `<target-gen4-vm>` (`RUNNING`)
+- **Source second-generation (Gen2) virtual machine (VM) name and status:**
+  `<source-vm>` (`TERMINATED`)
+- **Target fourth-generation (Gen4) VM name and status:**
+  `<target-gen4-vm>` (`RUNNING`)
 - **Source and target machine types:**
   `<source-machine-type>` (`Gen2`) to `<target-machine-type>` (`Gen4`)
-- **Source and target internal IP addresses:**
+- **Source and target internal Internet Protocol (IP) addresses:**
   `<source-internal-ip>` to `<target-internal-ip>`
+- **Preserved instance Resource Manager tag bindings:** `<tag-values-or-none>`
 - **Overall cutover verdict:** `<SUCCESS or FAILED_NEEDS_ROLLBACK>`
 
 ### Fleet cutover summary (include when migrating multiple VMs)
@@ -41,10 +45,10 @@
 
 ## Target Hyperdisk volumes and policy transfer
 
-| Target Hyperdisk name | Source snapshot | Role and `deviceName` | Hyperdisk type and size (GiB) | Provisioned IOPS | Provisioned throughput (MiB/s) | Preserved `autoDelete`, labels, CMEK, tags | Snapshot schedule `resourcePolicies` transfer |
+| Target Hyperdisk name | Source snapshot | Role and `deviceName` | Hyperdisk type and size (GiB) | Provisioned input/output operations per second (IOPS) | Provisioned throughput (MiB/s) | Preserved `autoDelete`, labels, customer-managed encryption key (CMEK), tags | Snapshot schedule `resourcePolicies` transfer |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | `<target-boot-hd>` | `<boot-disk>-s2-<run-ts>` | `boot=yes`, `<device-name>` | `hyperdisk-balanced`, `<size-gib>` | `<iops>` | `<mibps>` | `<auto-delete, labels, kms, tags>` | `<none or transferred>` |
-| `<target-data-hd>` | `<data-disk>-s2-<run-ts>` | `boot=no`, `<device-name>` | `<hyperdisk-type>`, `<size-gib>` | `<iops>` | `<mibps>` | `<auto-delete, labels, kms, tags>` | `<attached to Hyperdisk and removed from source PD>` |
+| `<target-data-hd>` | `<data-disk>-s2-<run-ts>` | `boot=no`, `<device-name>` | `<hyperdisk-type>`, `<size-gib>` | `<iops>` | `<mibps>` | `<auto-delete, labels, kms, tags>` | `<attached to Hyperdisk and removed from source Persistent Disk>` |
 
 ## Post-cutover Gen4 verification
 
@@ -70,5 +74,5 @@
   preservation), also release `<source-internal-ip>` from the stopped Gen4 VM
   (by moving its `nic0` to `<holding-subnet-name>` or deleting the failed Gen4
   VM) and move the source Gen2 VM's `nic0` back to `<subnet-name>` with
-  `--private-network-ip="<source-vm>-internal-ip"` before starting the source
+  `--private-network-ip="<source-internal-ip>"` before starting the source
   Gen2 VM.

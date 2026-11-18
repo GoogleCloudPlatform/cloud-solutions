@@ -1,15 +1,18 @@
 # Migrate Compute Engine Persistent Disks to Hyperdisk
 
 Fourth-generation (Gen4) Compute Engine machine series, such as `c4`, `c4a`,
-`c4d`, `m4`, `n4`, and `x4`, and select third-generation (Gen3) machine series,
-such as `c3d`, `h3`, and `z3`, support only Google Cloud Hyperdisk storage
-volumes and require Non-Volatile Memory Express (NVMe) storage drivers and
-Google Virtual NIC (gVNIC) network interfaces. While transitional Gen3 machine
-series such as `c3` and `m3` support both Persistent Disk and Hyperdisk,
-existing second-generation (Gen2) Virtual Machine (VM) instances that use
-Persistent Disk types such as `pd-standard`, `pd-balanced`, `pd-ssd`, or
-`pd-extreme` cannot change their machine type in place to a Gen4 series while
-Persistent Disks remain attached.
+`c4d`, `m4`, `n4`, and `x4`, and third-generation (Gen3) bare-metal shapes,
+such as `c3-*-metal` and `z3-*-metal`, support only Google Cloud Hyperdisk
+storage volumes and require Non-Volatile Memory Express (NVMe) storage drivers
+and Google Virtual NIC (gVNIC) network interfaces on virtualized instances, or
+Infrastructure Data Path Function (IDPF) network interfaces on bare-metal
+(`*-metal`) shapes. While Gen3 Virtual Machine (VM)
+series such as `c3`, `c3d`, `h3`, `m3`, and `z3` support select zonal
+Persistent Disk types alongside Hyperdisk, Gen4 series reject Persistent Disk
+types such as `pd-standard`, `pd-balanced`, `pd-ssd`, and `pd-extreme`, and
+`gcloud compute instances set-machine-type` cannot convert a VirtIO-based
+second-generation (Gen2) VM—or any VM with Persistent Disks still attached—to a
+Gen4 series in place.
 
 This project provides a reference architecture, a Terraform lab environment, and
 two [Agent Skills](https://agentskills.io/home) that assess Gen2 VMs and
@@ -28,7 +31,7 @@ flowchart TB
     subgraph SourceEnv ["Source environment (Gen2)"]
         Gen2VM["Gen2 Compute Engine VM (n2-standard-2)"]
         SourceBootPD["Boot Persistent Disk (pd-balanced)"]
-        SourceDataPD["Data Persistent Disks (pd-ssd, pd-balanced, pd-standard)"]
+        SourceDataPD["Data Persistent Disks (pd-ssd, pd-standard)"]
         SnapPolicy["Regional snapshot schedule"]
         PDSizing["Disk type, sizeGb, and per-instance baseline formulas"]
     end
@@ -80,15 +83,16 @@ flowchart TB
   least-privilege VM service account, a regional snapshot schedule, and two Gen2
   (`n2-standard-2`) Debian 12 instances: a single-data-disk instance (`pd-ssd`)
   and a three-data-disk instance with transactional (`pd-ssd`), write-ahead log
-  (WAL) (`pd-balanced`), and throughput-spool (`pd-standard`) disks.
+  (WAL) (`pd-ssd`), and throughput-spool (`pd-standard`) disks.
 - **Assessment skill (`.agents/skills/assess-pd-to-hyperdisk-gce/`)**: Performs
   a read-only discovery of a single Compute Engine instance or a multi-VM
   migration wave. It evaluates Gen4 compatibility gates, calculates effective
   source Persistent Disk Input/Output Operations Per Second (IOPS) and
   throughput baselines from disk type, capacity (`sizeGb`), and per-instance
-  sharing rules, checks regional Hyperdisk and virtual CPU (vCPU) quotas, and
-  outputs a structured readiness report with right-sized `hyperdisk-balanced`,
-  `hyperdisk-extreme`, or `hyperdisk-throughput` targets.
+  sharing rules, checks regional, zonal, and global Hyperdisk, virtual CPU
+  (vCPU), instance, and snapshot quotas, and outputs a structured readiness
+  report with right-sized `hyperdisk-balanced`, `hyperdisk-extreme`, or
+  `hyperdisk-throughput` targets.
 - **Migration skill (`.agents/skills/migrate-pd-to-hyperdisk-gce/`)**: Executes
   the two-stage cutover workflow with explicit user approval gates before any
   state-changing operation:
@@ -130,6 +134,8 @@ To deploy the lab environment and run the Agent Skills, you need:
     - Tag Viewer (`roles/resourcemanager.tagViewer`) and Tag User
       (`roles/resourcemanager.tagUser`)
     - IAP-secured Tunnel User (`roles/iap.tunnelResourceAccessor`)
+    - Compute OS Admin Login (`roles/compute.osAdminLogin`, or Compute OS Login
+      `roles/compute.osLogin` when in-guest checks do not require `sudo`)
 - The
   [Google Cloud command-line interface (CLI)](https://cloud.google.com/sdk/docs/install)
   (`gcloud`, with the `gcloud alpha` component installed or `curl` for the
@@ -233,8 +239,8 @@ directory so it discovers the skills under `.agents/skills/`.
     - Source Persistent Disk effective IOPS and throughput baselines computed
       from disk type, capacity (`sizeGb`), and per-instance sharing rules, along
       with right-sized target Hyperdisk types, IOPS, and throughput values.
-    - Regional quota headroom and pre-filled `gcloud` commands for the two-stage
-      cutover.
+    - Regional, zonal, and global quota headroom and pre-filled `gcloud`
+      commands for the two-stage cutover.
 
 ## Migrate Persistent Disks to Hyperdisk
 
