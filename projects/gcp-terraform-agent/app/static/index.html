@@ -4,8 +4,6 @@
   <meta charset="utf-8">
   <meta content="width=device-width, initial-scale=1.0" name="viewport">
   <title>GCP Terraform Agent</title>
-  <!-- Import marked.js for GFM Markdown parsing (hosted locally) -->
-  <script src="/static/marked.min.js"></script>
   <style>
     :root {
       --google-blue: #4285f4;
@@ -332,17 +330,17 @@
   </header>
 
   <main class="main">
-    
+
     <!-- Left Pane: Conversational Chat Console -->
     <section class="panel">
       <div class="panel__header">Agent Chat</div>
       <div class="panel__body">
-        
+
         <!-- Chat History -->
         <div id="chat-history" style="flex-grow: 1; overflow-y: auto; padding: 20px; display: flex; flex-direction: column; gap: 16px; background-color: #fafafa;">
           <div class="message message--agent">
             <div class="message__avatar message__avatar--agent">A</div>
-            <div class="message__bubble">Welcome to the GCP Cloud Foundation Fabric Multi-Agent System! 
+            <div class="message__bubble">Welcome to the GCP Cloud Foundation Fabric Multi-Agent System!
 
 <strong>How to get started:</strong>
 1. Go to the <a href="https://cloud.google.com/products/calculator" target="_blank" style="color: var(--google-blue); font-weight: 500; text-decoration: none;">Google Cloud Pricing Calculator</a>.
@@ -356,15 +354,15 @@
         <div style="border-top: 1px solid var(--border-color); padding: 16px; display: flex; gap: 12px; background-color: white; align-items: center;">
           <!-- Hidden File Input -->
           <input accept=".pdf" id="file-input" onchange="handleFileUpload(event)" type="file" style="display: none;">
-          
+
           <!-- Attachment Button -->
           <button class="btn btn--secondary" onclick="document.getElementById('file-input').click()" style="padding: 10px; border-radius: 50%; width: 42px; height: 42px; display: flex; align-items: center; justify-content: center;" title="Upload PDF Estimate">
             📎
           </button>
-          
+
           <!-- Chat Input -->
           <input id="chat-input" type="text" placeholder="Type your message here..." style="flex-grow: 1; border: 1px solid var(--border-color); border-radius: 20px; padding: 10px 16px; font-size: 14px; outline: none;" onkeydown="if(event.key === 'Enter') sendMessage()">
-          
+
           <!-- Send Button -->
           <button class="btn btn--primary" id="btn-send" onclick="sendMessage()" style="border-radius: 20px; padding: 10px 20px;">
             Send
@@ -405,7 +403,7 @@ Select a generated file from the dropdown above to inspect its CFF 100% complian
       const dot = document.getElementById('status-dot');
       dot.className = 'status-dot';
       if (type) dot.classList.add(`status-dot--${type}`);
-      
+
       const badge = document.getElementById('status-badge');
       if (type === 'error') {
         badge.style.backgroundColor = '#fce8e6';
@@ -501,15 +499,71 @@ Select a generated file from the dropdown above to inspect its CFF 100% complian
     }
 
     function formatMarkdown(text) {
-      if (typeof marked !== 'undefined') {
-        const rendered = marked.parse(escapeHtml(text));
-        return sanitizeHtml(rendered);
-      }
-      return escapeHtml(text)
-        .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
-        .replace(/\*(.*?)\*/g, '<em>$1</em>')
+      const escaped = escapeHtml(text);
+      const codeBlocks = [];
+      const withPlaceholders = escaped.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, (_m, _lang, code) => {
+        const idx = codeBlocks.length;
+        codeBlocks.push(`<pre><code>${code}</code></pre>`);
+        return `@@CODEBLOCK_${idx}@@`;
+      });
+
+      const lines = withPlaceholders.split('\n');
+      const out = [];
+      let inList = false;
+      let inTable = false;
+
+      const closeBlocks = () => {
+        if (inList) { out.push('</ul>'); inList = false; }
+        if (inTable) { out.push('</tbody></table>'); inTable = false; }
+      };
+
+      const inlineFmt = (s) => s
         .replace(/`([^`]+)`/g, '<code>$1</code>')
-        .replace(/\n/g, '<br>');
+        .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+        .replace(/\*([^*]+)\*/g, '<em>$1</em>')
+        .replace(/\[([^\]]+)\]\((\/[a-zA-Z0-9_./?=&%-]+)\)/g, '<a href="$2">$1</a>');
+
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        const trimmed = line.trim();
+        if (trimmed.startsWith('|') && trimmed.endsWith('|')) {
+          const cells = trimmed.slice(1, -1).split('|').map((c) => c.trim());
+          if (cells.every((c) => /^:?-{2,}:?$/.test(c))) continue;
+          if (!inTable) {
+            if (inList) { out.push('</ul>'); inList = false; }
+            out.push('<table><thead><tr>' + cells.map((c) => `<th>${inlineFmt(c)}</th>`).join('') + '</tr></thead><tbody>');
+            inTable = true;
+          } else {
+            out.push('<tr>' + cells.map((c) => `<td>${inlineFmt(c)}</td>`).join('') + '</tr>');
+          }
+          continue;
+        }
+        if (trimmed.startsWith('- ') || /^\d+\.\s+/.test(trimmed)) {
+          if (inTable) { out.push('</tbody></table>'); inTable = false; }
+          if (!inList) { out.push('<ul>'); inList = true; }
+          const item = trimmed.replace(/^-\s+|^\d+\.\s+/, '');
+          out.push(`<li>${inlineFmt(item)}</li>`);
+          continue;
+        }
+        closeBlocks();
+        if (trimmed.startsWith('### ')) {
+          out.push(`<h4>${inlineFmt(trimmed.slice(4))}</h4>`);
+        } else if (trimmed.startsWith('## ')) {
+          out.push(`<h3>${inlineFmt(trimmed.slice(3))}</h3>`);
+        } else if (trimmed.startsWith('# ')) {
+          out.push(`<h2>${inlineFmt(trimmed.slice(2))}</h2>`);
+        } else if (trimmed === '') {
+          out.push('<br>');
+        } else {
+          out.push(`${inlineFmt(trimmed)}<br>`);
+        }
+      }
+      closeBlocks();
+      let html = out.join('');
+      codeBlocks.forEach((blk, idx) => {
+        html = html.replace(`@@CODEBLOCK_${idx}@@`, blk);
+      });
+      return sanitizeHtml(html);
     }
 
     async function sendMessage(textToSend = null) {
@@ -525,7 +579,7 @@ Select a generated file from the dropdown above to inspect its CFF 100% complian
       // Create agent message placeholder
       const agentMsgDiv = appendMessage('agent', 'Thinking...');
       const bubble = agentMsgDiv.querySelector('.message__bubble');
-      
+
       // Disable send button during streaming
       const sendBtn = document.getElementById('btn-send');
       sendBtn.disabled = true;
@@ -549,7 +603,7 @@ Select a generated file from the dropdown above to inspect its CFF 100% complian
         if (!response.ok) throw new Error('Failed to communicate with ReAct agent swarm.');
 
         bubble.textContent = ''; // Clear "Thinking..."
-        
+
         const reader = response.body.getReader();
         const decoder = new TextDecoder('utf-8');
         let buffer = '';
@@ -559,7 +613,7 @@ Select a generated file from the dropdown above to inspect its CFF 100% complian
           const { value, done } = await reader.read();
           if (done) break;
           buffer += decoder.decode(value, { stream: true });
-          
+
           const lines = buffer.split('\n');
           buffer = lines.pop(); // Keep incomplete line
 
@@ -579,7 +633,7 @@ Select a generated file from the dropdown above to inspect its CFF 100% complian
                       eventText += part.text;
                     }
                   }
-                  
+
                   if (event.partial === false) {
                     // Final aggregated event: overwrite to prevent duplicating accumulated deltas
                     fullResponseText = eventText;
@@ -595,7 +649,7 @@ Select a generated file from the dropdown above to inspect its CFF 100% complian
           }
           bubble.innerHTML = formatMarkdown(fullResponseText);
         }
-        
+
         // Final refresh
         refreshFiles();
 

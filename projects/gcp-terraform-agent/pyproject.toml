@@ -50,16 +50,12 @@ select = [
     "E",   # pycodestyle
     "F",   # pyflakes
     "W",   # pycodestyle warnings
-    "I",   # isort
     "C",  # flake8-comprehensions
     "B",   # flake8-bugbear
     "UP", # pyupgrade
     "RUF", # ruff specific rules
 ]
 ignore = ["E501", "C901", "B006"] # ignore line too long, too complex
-
-[tool.ruff.lint.isort]
-known-first-party = ["app"]
 
 [tool.ty]
 # Astral ty static type checker configuration

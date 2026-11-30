@@ -11,6 +11,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+"""FastAPI web portal and ADK runtime entrypoint for gcp-terraform-agent."""
 
 import hmac
 import io
@@ -21,12 +22,6 @@ import zipfile
 from typing import Annotated, Any
 
 import google.auth
-from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, UploadFile
-from fastapi.responses import HTMLResponse, StreamingResponse
-from fastapi.staticfiles import StaticFiles
-from google.adk.cli.fast_api import get_fast_api_app
-from google.cloud import logging as google_cloud_logging
-
 from app.app_utils.telemetry import setup_telemetry
 from app.app_utils.typing import Feedback
 from app.tools import (
@@ -37,6 +32,20 @@ from app.tools import (
     save_uploaded_estimate,
     validate_terraform_workspace,
 )
+from fastapi import (
+    Depends,
+    FastAPI,
+    File,
+    Header,
+    HTTPException,
+    Query,
+    UploadFile,
+)
+from fastapi.responses import HTMLResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from google.adk.cli.fast_api import get_fast_api_app
+from google.auth.exceptions import GoogleAuthError
+from google.cloud import logging as google_cloud_logging
 
 setup_telemetry()
 
@@ -50,12 +59,14 @@ else:
         google.auth.default()
         logging_client = google_cloud_logging.Client()
         logger = logging_client.logger(__name__)
-    except Exception:
+    except (GoogleAuthError, OSError):
         logging.basicConfig(level=logging.INFO)
         logger = logging.getLogger(__name__)
 
 allow_origins = (
-    os.getenv("ALLOW_ORIGINS", "").split(",") if os.getenv("ALLOW_ORIGINS") else None
+    os.getenv("ALLOW_ORIGINS", "").split(",")
+    if os.getenv("ALLOW_ORIGINS")
+    else None
 )
 logs_bucket_name = os.environ.get("LOGS_BUCKET_NAME")
 
@@ -72,7 +83,9 @@ app: FastAPI = get_fast_api_app(
     otel_to_cloud=not is_integration_test,
 )
 app.title = "gcp-terraform-agent"
-app.description = "Multi-agent Google Cloud CFF v60.0.0 Terraform portal and API"
+app.description = (
+    "Multi-agent Google Cloud CFF v60.0.0 Terraform portal and API"
+)
 
 app.mount(
     "/static",
@@ -119,7 +132,7 @@ async def api_upload_pdf(
     file: Annotated[UploadFile, File()],
     session_id: Annotated[str, Query()] = "default",
 ) -> dict[str, Any]:
-    """Validates and parses a Pricing Calculator export inside a session-isolated workspace."""
+    """Validates and parses a Pricing Calculator export in one session."""
     try:
         sid = sanitize_session_id(session_id)
         payload = await file.read()
@@ -143,7 +156,9 @@ async def api_validate(
     try:
         sid = sanitize_session_id(session_id)
         return json.loads(
-            validate_terraform_workspace(session_id=sid, run_terraform_init=run_init)
+            validate_terraform_workspace(
+                session_id=sid, run_terraform_init=run_init
+            )
         )
     except Exception as err:
         raise HTTPException(status_code=400, detail=str(err)) from err
@@ -152,19 +167,21 @@ async def api_validate(
 @app.post("/feedback")
 def collect_feedback(feedback: Feedback) -> dict[str, str]:
     """Collect and log user feedback."""
-    log_struct = getattr(logger, "log_struct", None)
-    if callable(log_struct):
-        log_struct(feedback.model_dump(), severity="INFO")
+    if isinstance(logger, google_cloud_logging.Logger):
+        logger.log_struct(feedback.model_dump(), severity="INFO")
     else:
         logger.info("Feedback received: %s", feedback.model_dump())
     return {"status": "success"}
 
 
-@app.get("/api/download_zip", dependencies=[Depends(_require_optional_bearer)])
+@app.get(
+    "/api/download_zip",
+    dependencies=[Depends(_require_optional_bearer)],
+)
 async def api_download_zip(
     session_id: Annotated[str, Query()] = "default",
 ) -> StreamingResponse:
-    """Packages and streams all generated Terraform files for a single session as a ZIP archive."""
+    """Streams generated Terraform files for one session as a ZIP archive."""
     try:
         sid = sanitize_session_id(session_id)
         files = read_all_terraform_files(session_id=sid)
@@ -180,12 +197,11 @@ async def api_download_zip(
                 zip_file.writestr(filename, content)
 
         zip_buffer.seek(0)
+        zip_name = f"gcp-terraform-cff-{sid}.zip"
         return StreamingResponse(
             zip_buffer,
             media_type="application/zip",
-            headers={
-                "Content-Disposition": f"attachment; filename=gcp-terraform-cff-{sid}.zip"
-            },
+            headers={"Content-Disposition": f"attachment; filename={zip_name}"},
         )
     except HTTPException:
         raise

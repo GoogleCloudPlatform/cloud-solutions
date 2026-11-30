@@ -1,3 +1,5 @@
+"""HCL AST validation, CFF compliance, and Terraform compiler checks."""
+
 import io
 import json
 import os
@@ -8,9 +10,9 @@ from pathlib import Path
 from typing import Any
 
 import hcl2
-
 from app.tools.cff_catalog import validate_cff_module_sources
 from app.tools.workspace import get_iac_dir
+from lark.exceptions import LarkError
 
 _FILENAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 _ALLOWED_EXTS = (".tf", ".tfvars", ".tf.example", ".tfvars.example")
@@ -51,7 +53,7 @@ DEFAULT_BACKEND_EXAMPLE_TF = """terraform {
 
 
 def _strip_hcl_comments(text: str) -> str:
-    """Removes standalone HCL comment lines (#, //, /* ... */) without corrupting expressions."""
+    """Removes standalone HCL comment lines (#, //, /* ... */)."""
     cleaned = re.sub(r"/\*[\s\S]*?\*/\n*", "", text)
     lines = [
         line
@@ -81,15 +83,22 @@ def write_terraform_file(
     tool_context: Any | None = None,
     session_id: str | None = None,
 ) -> str:
-    """Writes validated, comment-free CFF Terraform files into the session's isolated IaC workspace."""
+    """Writes comment-free CFF Terraform files into the session workspace."""
     base = os.path.basename(filename.strip())
-    if not base or not _FILENAME_RE.match(base) or not base.endswith(_ALLOWED_EXTS):
+    if (
+        not base
+        or not _FILENAME_RE.match(base)
+        or not base.endswith(_ALLOWED_EXTS)
+    ):
+        allowed = ", ".join(_ALLOWED_EXTS)
         raise ValueError(
-            f"Invalid Terraform filename '{filename}'. Must match ^[A-Za-z0-9._-]+$ "
-            f"and end with {', '.join(_ALLOWED_EXTS)}."
+            f"Invalid Terraform filename {filename!r}. "
+            f"Must match ^[A-Za-z0-9._-]+$ and end with {allowed}."
         )
 
-    iac_dir = get_iac_dir(tool_context=tool_context, session_id=session_id).resolve()
+    iac_dir = get_iac_dir(
+        tool_context=tool_context, session_id=session_id
+    ).resolve()
     target_path = (iac_dir / base).resolve()
     if not target_path.is_relative_to(iac_dir):
         raise ValueError("Target Terraform path escapes session IaC directory.")
@@ -105,7 +114,9 @@ def write_terraform_file(
         {
             "status": "written",
             "file": base,
-            "workspace_files": sorted(p.name for p in iac_dir.iterdir() if p.is_file()),
+            "workspace_files": sorted(
+                p.name for p in iac_dir.iterdir() if p.is_file()
+            ),
         }
     )
 
@@ -114,13 +125,15 @@ def read_all_terraform_files(
     tool_context: Any | None = None,
     session_id: str | None = None,
 ) -> dict[str, str]:
-    """Reads all generated Terraform files from the current session's isolated IaC workspace."""
+    """Reads all generated Terraform files from the session IaC workspace."""
     iac_dir = get_iac_dir(tool_context=tool_context, session_id=session_id)
     files_content: dict[str, str] = {}
     if iac_dir.exists():
         for filepath in sorted(iac_dir.iterdir()):
             if filepath.is_file() and filepath.name.endswith(_ALLOWED_EXTS):
-                files_content[filepath.name] = filepath.read_text(encoding="utf-8")
+                files_content[filepath.name] = filepath.read_text(
+                    encoding="utf-8"
+                )
     return files_content
 
 
@@ -129,9 +142,11 @@ def validate_terraform_workspace(
     session_id: str | None = None,
     run_terraform_init: bool = True,
 ) -> str:
-    """Runs CFF v60.0.0 schema checks, python-hcl2 parsing, duplicate variable checks, and Terraform CLI validation."""
+    """Runs CFF v60.0.0 checks, HCL parsing, and Terraform CLI validation."""
     iac_dir = get_iac_dir(tool_context=tool_context, session_id=session_id)
-    tf_contents = read_all_terraform_files(tool_context=tool_context, session_id=session_id)
+    tf_contents = read_all_terraform_files(
+        tool_context=tool_context, session_id=session_id
+    )
     tf_only = {k: v for k, v in tf_contents.items() if k.endswith(".tf")}
 
     if not tf_only:
@@ -156,21 +171,25 @@ def validate_terraform_workspace(
     for fname, body in tf_only.items():
         try:
             parsed = hcl2.load(io.StringIO(body))
-        except Exception as err:
+        except (LarkError, ValueError) as err:
             errors.append(f"{fname}: HCL parse error: {err}")
             continue
 
         for var_block in parsed.get("variable", []):
             for var_name in var_block:
                 if var_name in seen_vars:
+                    prev_file = seen_vars[var_name]
                     errors.append(
-                        f"Duplicate variable '{var_name}' declared in {fname} and {seen_vars[var_name]}."
+                        f"Duplicate variable '{var_name}' "
+                        f"declared in {fname} and {prev_file}."
                     )
                 else:
                     seen_vars[var_name] = fname
 
     if "project_id" not in seen_vars:
-        errors.append("Central variables.tf must declare 'variable \"project_id\"'.")
+        errors.append(
+            "Central variables.tf must declare 'variable \"project_id\"'."
+        )
 
     errors.extend(validate_cff_module_sources(tf_only))
 
@@ -198,7 +217,9 @@ def validate_terraform_workspace(
                 check=False,
             )
             fmt_ok = True
-            warnings.append("Formatted workspace .tf files with 'terraform fmt'.")
+            warnings.append(
+                "Formatted workspace .tf files with 'terraform fmt'."
+            )
 
         if run_terraform_init and not errors:
             init_proc = subprocess.run(
@@ -210,7 +231,8 @@ def validate_terraform_workspace(
                 check=False,
             )
             if init_proc.returncode != 0:
-                errors.append(f"terraform init failed: {init_proc.stderr.strip() or init_proc.stdout.strip()}")
+                detail = init_proc.stderr.strip() or init_proc.stdout.strip()
+                errors.append(f"terraform init failed: {detail}")
                 validate_ok = False
             else:
                 val_proc = subprocess.run(
@@ -223,11 +245,12 @@ def validate_terraform_workspace(
                 )
                 validate_ok = val_proc.returncode == 0
                 if not validate_ok:
-                    errors.append(
-                        f"terraform validate failed: {val_proc.stderr.strip() or val_proc.stdout.strip()}"
-                    )
+                    detail = val_proc.stderr.strip() or val_proc.stdout.strip()
+                    errors.append(f"terraform validate failed: {detail}")
     else:
-        warnings.append("terraform binary not found in PATH; skipped CLI fmt/validate.")
+        warnings.append(
+            "terraform binary not found in PATH; skipped CLI fmt/validate."
+        )
 
     return json.dumps(
         {

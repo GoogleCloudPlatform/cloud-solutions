@@ -25,7 +25,7 @@ resource "google_cloud_run_v2_service" "app" {
 
     scaling {
       min_instance_count = 0
-      max_instance_count = 5
+      max_instance_count = 1
     }
 
     containers {

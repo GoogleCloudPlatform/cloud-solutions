@@ -1,3 +1,5 @@
+"""End-to-end multi-turn agent flow integration tests."""
+
 import json
 import logging
 import os
@@ -7,11 +9,13 @@ import subprocess
 import sys
 import tempfile
 import time
+from pathlib import Path
 from typing import Any
 
 import pytest
 import requests
 from requests.exceptions import RequestException
+from tests.pdf_fixture import write_sample_pdf
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -48,7 +52,9 @@ def start_server(temp_dir: str, port: int) -> subprocess.Popen[str]:
     env["WORKSPACES_ROOT"] = temp_dir
     env["PYTHONUNBUFFERED"] = "1"
     if "GOOGLE_CLOUD_PROJECT" not in env:
-        env["GOOGLE_CLOUD_PROJECT"] = os.getenv("TEST_GCP_PROJECT", "example-prod-01")
+        env["GOOGLE_CLOUD_PROJECT"] = os.getenv(
+            "TEST_GCP_PROJECT", "example-prod-01"
+        )
 
     # Ensure tmp directory exists
     os.makedirs("tmp", exist_ok=True)
@@ -85,11 +91,23 @@ def setup_mock_git_repo() -> str:
     os.makedirs(mock_git_dir)
 
     # Git init
-    subprocess.run(["git", "init"], cwd=mock_git_dir, check=True, capture_output=True)
-    subprocess.run(["git", "config", "user.name", "Test User"], cwd=mock_git_dir, check=True, capture_output=True)
-    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=mock_git_dir, check=True, capture_output=True)
+    subprocess.run(
+        ["git", "init"], cwd=mock_git_dir, check=True, capture_output=True
+    )
+    subprocess.run(
+        ["git", "config", "user.name", "Test User"],
+        cwd=mock_git_dir,
+        check=True,
+        capture_output=True,
+    )
+    subprocess.run(
+        ["git", "config", "user.email", "test@example.com"],
+        cwd=mock_git_dir,
+        check=True,
+        capture_output=True,
+    )
 
-    # Create a dummy .tf file with a VPC declaration to trigger Brownfield topology
+    # Create a dummy .tf file with a VPC declaration for Brownfield tests.
     tf_content = """
     module "vpc" {
       source = "github.com/GoogleCloudPlatform/cloud-foundation-fabric//modules/net-vpc?ref=v30.0.0"
@@ -98,12 +116,24 @@ def setup_mock_git_repo() -> str:
       subnets = []
     }
     """
-    with open(os.path.join(mock_git_dir, "main.tf"), "w", encoding="utf-8") as f:
+    with open(
+        os.path.join(mock_git_dir, "main.tf"), "w", encoding="utf-8"
+    ) as f:
         f.write(tf_content)
 
     # Commit
-    subprocess.run(["git", "add", "main.tf"], cwd=mock_git_dir, check=True, capture_output=True)
-    subprocess.run(["git", "commit", "-m", "initial commit"], cwd=mock_git_dir, check=True, capture_output=True)
+    subprocess.run(
+        ["git", "add", "main.tf"],
+        cwd=mock_git_dir,
+        check=True,
+        capture_output=True,
+    )
+    subprocess.run(
+        ["git", "commit", "-m", "initial commit"],
+        cwd=mock_git_dir,
+        check=True,
+        capture_output=True,
+    )
 
     return mock_git_dir
 
@@ -115,7 +145,11 @@ def test_agent_flow_e2e() -> None:
     mock_git_parent = None
 
     with tempfile.TemporaryDirectory() as temp_dir:
-        logger.info(f"Starting server on port {port} with IAC_OUTPUT_DIR={temp_dir}")
+        logger.info(
+            "Starting server on port %s with IAC_OUTPUT_DIR=%s",
+            port,
+            temp_dir,
+        )
         server_process = start_server(temp_dir, port)
         if not wait_for_server(port):
             server_process.terminate()
@@ -134,22 +168,19 @@ def test_agent_flow_e2e() -> None:
             session_id = session_response.json()["id"]
 
             # Turn 1: Ingest PDF
-            sample_pdf_path = os.path.join(
-                os.getcwd(), "tests", "integration", "testdata", "sample.pdf"
+            sample_pdf_path = str(
+                write_sample_pdf(Path(temp_dir) / "sample.pdf")
             )
             assert os.path.exists(sample_pdf_path)
 
+            prompt = f"Please parse the estimate PDF at {sample_pdf_path}"
             data = {
                 "app_name": "app",
                 "user_id": user_id,
                 "session_id": session_id,
                 "new_message": {
                     "role": "user",
-                    "parts": [
-                        {
-                            "text": f"Please parse the estimate PDF at {sample_pdf_path}"
-                        }
-                    ],
+                    "parts": [{"text": prompt}],
                 },
                 "streaming": True,
             }
@@ -174,7 +205,7 @@ def test_agent_flow_e2e() -> None:
                         if part.get("text"):
                             last_text += part["text"]
 
-            logger.info(f"Turn 1 response: {last_text}")
+            logger.info("Turn 1 response: %s", last_text)
             assert (
                 "Which specific resources" in last_text
                 or "resource" in last_text.lower()
@@ -212,10 +243,9 @@ def test_agent_flow_e2e() -> None:
                         if part.get("text"):
                             last_text += part["text"]
 
-            logger.info(f"Turn 2 response: {last_text}")
+            logger.info("Turn 2 response: %s", last_text)
             assert (
-                "Git repository URL" in last_text
-                or "git" in last_text.lower()
+                "Git repository URL" in last_text or "git" in last_text.lower()
             )
 
             # Turn 3: Provide Git repository URL
@@ -250,7 +280,7 @@ def test_agent_flow_e2e() -> None:
                         if part.get("text"):
                             last_text += part["text"]
 
-            logger.info(f"Turn 3 response: {last_text}")
+            logger.info("Turn 3 response: %s", last_text)
             assert (
                 "Sizing & Assumption Review" in last_text
                 or "sizing" in last_text.lower()
@@ -266,18 +296,23 @@ def test_agent_flow_e2e() -> None:
                     with open(f_path, encoding="utf-8") as file_handle:
                         print(f"--- File: {f} ---")
                         print(file_handle.read())
-                except Exception as e:
+                except OSError as e:
                     print(f"Failed to read file {f}: {e!s}")
 
             assert "variables.tf" in generated_files
             assert "backend.tf" in generated_files
 
             vars_content = ""
-            with open(os.path.join(temp_dir, "variables.tf"), encoding="utf-8") as f:
+            with open(
+                os.path.join(temp_dir, "variables.tf"), encoding="utf-8"
+            ) as f:
                 vars_content = f.read()
 
             assert 'variable "project_id"' in vars_content
-            assert any("variable" in line and "region" in line for line in vars_content.splitlines())
+            assert any(
+                "variable" in line and "region" in line
+                for line in vars_content.splitlines()
+            )
 
             has_resources = False
             for f in generated_files:
@@ -288,8 +323,12 @@ def test_agent_flow_e2e() -> None:
                 try:
                     with open(f_path, encoding="utf-8") as file_handle:
                         content = file_handle.read()
-                        assert 'variable "project_id"' not in content, f"project_id declared inline in {f}"
-                        assert 'variable "region"' not in content, f"region declared inline in {f}"
+                        assert (
+                            'variable "project_id"' not in content
+                        ), f"project_id declared inline in {f}"
+                        assert (
+                            'variable "region"' not in content
+                        ), f"region declared inline in {f}"
                 except Exception as e:
                     print(f"Failed to read file {f}: {e!s}")
                     raise e
@@ -314,7 +353,11 @@ def test_agent_flow_private_git_retry() -> None:
     mock_git_parent = None
 
     with tempfile.TemporaryDirectory() as temp_dir:
-        logger.info(f"Starting server on port {port} with IAC_OUTPUT_DIR={temp_dir}")
+        logger.info(
+            "Starting server on port %s with IAC_OUTPUT_DIR=%s",
+            port,
+            temp_dir,
+        )
         server_process = start_server(temp_dir, port)
         if not wait_for_server(port):
             server_process.terminate()
@@ -333,22 +376,19 @@ def test_agent_flow_private_git_retry() -> None:
             session_id = session_response.json()["id"]
 
             # Turn 1: Ingest PDF
-            sample_pdf_path = os.path.join(
-                os.getcwd(), "tests", "integration", "testdata", "sample.pdf"
+            sample_pdf_path = str(
+                write_sample_pdf(Path(temp_dir) / "sample.pdf")
             )
             assert os.path.exists(sample_pdf_path)
 
+            prompt = f"Please parse the estimate PDF at {sample_pdf_path}"
             data = {
                 "app_name": "app",
                 "user_id": user_id,
                 "session_id": session_id,
                 "new_message": {
                     "role": "user",
-                    "parts": [
-                        {
-                            "text": f"Please parse the estimate PDF at {sample_pdf_path}"
-                        }
-                    ],
+                    "parts": [{"text": prompt}],
                 },
                 "streaming": True,
             }
@@ -380,7 +420,10 @@ def test_agent_flow_private_git_retry() -> None:
                 pass
 
             # Turn 3: Provide unreachable Git repository URL (should fail)
-            private_git_url = "https://github.com/example-org/nonexistent-private-landing-zone.git"
+            private_git_url = (
+                "https://github.com/example-org/"
+                "nonexistent-private-landing-zone.git"
+            )
             data = {
                 "app_name": "app",
                 "user_id": user_id,
@@ -403,7 +446,10 @@ def test_agent_flow_private_git_retry() -> None:
                     line_str = line.decode("utf-8")
                     if line_str.startswith("data: "):
                         evt = json.loads(line_str[6:])
-                        print(f"SSE EVENT: {json.dumps(evt, indent=2)}", flush=True)
+                        print(
+                            f"SSE EVENT: {json.dumps(evt, indent=2)}",
+                            flush=True,
+                        )
                         events.append(evt)
 
             last_text = ""
@@ -455,7 +501,7 @@ def test_agent_flow_private_git_retry() -> None:
                         if part.get("text"):
                             last_text += part["text"]
 
-            logger.info(f"Turn 4 response: {last_text}")
+            logger.info("Turn 4 response: %s", last_text)
             assert (
                 "Sizing & Assumption Review" in last_text
                 or "sizing" in last_text.lower()
@@ -479,7 +525,11 @@ def test_agent_flow_skip_git() -> None:
     stream_url = base_url + "/run_sse"
 
     with tempfile.TemporaryDirectory() as temp_dir:
-        logger.info(f"Starting server on port {port} with IAC_OUTPUT_DIR={temp_dir}")
+        logger.info(
+            "Starting server on port %s with IAC_OUTPUT_DIR=%s",
+            port,
+            temp_dir,
+        )
         server_process = start_server(temp_dir, port)
         if not wait_for_server(port):
             server_process.terminate()
@@ -495,22 +545,19 @@ def test_agent_flow_skip_git() -> None:
             session_id = session_response.json()["id"]
 
             # Turn 1: Ingest PDF
-            sample_pdf_path = os.path.join(
-                os.getcwd(), "tests", "integration", "testdata", "sample.pdf"
+            sample_pdf_path = str(
+                write_sample_pdf(Path(temp_dir) / "sample.pdf")
             )
             assert os.path.exists(sample_pdf_path)
 
+            prompt = f"Please parse the estimate PDF at {sample_pdf_path}"
             data = {
                 "app_name": "app",
                 "user_id": user_id,
                 "session_id": session_id,
                 "new_message": {
                     "role": "user",
-                    "parts": [
-                        {
-                            "text": f"Please parse the estimate PDF at {sample_pdf_path}"
-                        }
-                    ],
+                    "parts": [{"text": prompt}],
                 },
                 "streaming": True,
             }
@@ -573,7 +620,7 @@ def test_agent_flow_skip_git() -> None:
                         if part.get("text"):
                             last_text += part["text"]
 
-            logger.info(f"Turn 3 response: {last_text}")
+            logger.info("Turn 3 response: %s", last_text)
             assert (
                 "Sizing & Assumption Review" in last_text
                 or "sizing" in last_text.lower()
@@ -595,7 +642,11 @@ def test_agent_flow_subset_selection() -> None:
     stream_url = base_url + "/run_sse"
 
     with tempfile.TemporaryDirectory() as temp_dir:
-        logger.info(f"Starting server on port {port} with IAC_OUTPUT_DIR={temp_dir}")
+        logger.info(
+            "Starting server on port %s with IAC_OUTPUT_DIR=%s",
+            port,
+            temp_dir,
+        )
         server_process = start_server(temp_dir, port)
         if not wait_for_server(port):
             server_process.terminate()
@@ -611,22 +662,19 @@ def test_agent_flow_subset_selection() -> None:
             session_id = session_response.json()["id"]
 
             # Turn 1: Ingest PDF
-            sample_pdf_path = os.path.join(
-                os.getcwd(), "tests", "integration", "testdata", "sample.pdf"
+            sample_pdf_path = str(
+                write_sample_pdf(Path(temp_dir) / "sample.pdf")
             )
             assert os.path.exists(sample_pdf_path)
 
+            prompt = f"Please parse the estimate PDF at {sample_pdf_path}"
             data = {
                 "app_name": "app",
                 "user_id": user_id,
                 "session_id": session_id,
                 "new_message": {
                     "role": "user",
-                    "parts": [
-                        {
-                            "text": f"Please parse the estimate PDF at {sample_pdf_path}"
-                        }
-                    ],
+                    "parts": [{"text": prompt}],
                 },
                 "streaming": True,
             }
@@ -689,7 +737,7 @@ def test_agent_flow_subset_selection() -> None:
                         if part.get("text"):
                             last_text += part["text"]
 
-            logger.info(f"Turn 3 response: {last_text}")
+            logger.info("Turn 3 response: %s", last_text)
             assert "PostgreSQL" in last_text or "postgres" in last_text.lower()
             assert "GKE" not in last_text and "Kubernetes" not in last_text
             assert "Prediction" not in last_text and "Composer" not in last_text
@@ -712,4 +760,3 @@ def test_agent_flow_subset_selection() -> None:
                 server_process.stdout_file.close()
             if hasattr(server_process, "stderr_file"):
                 server_process.stderr_file.close()
-

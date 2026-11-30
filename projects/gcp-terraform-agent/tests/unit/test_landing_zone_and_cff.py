@@ -11,6 +11,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+"""Unit tests for landing-zone AST inspection and CFF v60.0.0 validation."""
 
 import json
 import shutil
@@ -18,8 +19,11 @@ import subprocess
 from pathlib import Path
 
 import pytest
-
-from app.tools.cff_catalog import CFF_REF, validate_cff_module_sources
+from app.tools.cff_catalog import (
+    CFF_MODULE_BASE,
+    CFF_REF,
+    validate_cff_module_sources,
+)
 from app.tools.landing_zone import parse_terraform_network_ast
 from app.tools.terraform_validator import (
     validate_terraform_workspace,
@@ -27,22 +31,24 @@ from app.tools.terraform_validator import (
 )
 
 
-def test_parse_terraform_network_ast_extracts_cff_and_resource_vpcs(tmp_path: Path) -> None:
+def test_parse_terraform_network_ast_extracts_cff_and_resource_vpcs(
+    tmp_path: Path,
+) -> None:
     tf = tmp_path / "net.tf"
     tf.write_text(
-        """
-module "vpc" {
-  source     = "github.com/GoogleCloudPlatform/cloud-foundation-fabric//modules/net-vpc?ref=v60.0.0"
+        f"""
+module "vpc" {{
+  source     = "{CFF_MODULE_BASE}/net-vpc?ref={CFF_REF}"
   project_id = var.project_id
   name       = "shared-vpc-prod"
   subnets = [
-    {
+    {{
       name          = "apps-subnet"
       region        = "us-central1"
       ip_cidr_range = "10.10.0.0/24"
-    }
+    }}
   ]
-}
+}}
 """,
         encoding="utf-8",
     )
@@ -52,18 +58,20 @@ module "vpc" {
     assert nets[0]["subnets"] == ["apps-subnet"]
 
 
-def test_cff_source_validator_rejects_obsolete_v30_and_404_gke_cluster() -> None:
-    bad = {
-        "gke.tf": """
+def test_cff_source_validator_rejects_obsolete_v30_and_404_gke_cluster() -> (
+    None
+):
+    bad = {"gke.tf": """
 module "gke" {
   source  = "github.com/GoogleCloudPlatform/cloud-foundation-fabric//modules/gke-cluster?ref=v30.0.0"
   version = "30.0.0"
   name    = "bad-gke"
 }
-"""
-    }
+"""}
     errors = validate_cff_module_sources(bad)
-    assert any("unknown or deprecated CFF module 'gke-cluster'" in e for e in errors)
+    assert any(
+        "unknown or deprecated CFF module 'gke-cluster'" in e for e in errors
+    )
     assert any("remove 'version' attribute" in e for e in errors)
 
 
@@ -91,7 +99,7 @@ variable "region" {
         "network.tf",
         f"""
 module "vpc" {{
-  source     = "github.com/GoogleCloudPlatform/cloud-foundation-fabric//modules/net-vpc?ref={CFF_REF}"
+  source     = "{CFF_MODULE_BASE}/net-vpc?ref={CFF_REF}"
   project_id = var.project_id
   name       = "app-vpc"
   subnets = [
@@ -109,7 +117,7 @@ module "vpc" {{
         "gke.tf",
         f"""
 module "gke_cluster" {{
-  source              = "github.com/GoogleCloudPlatform/cloud-foundation-fabric//modules/gke-cluster-standard?ref={CFF_REF}"
+  source              = "{CFF_MODULE_BASE}/gke-cluster-standard?ref={CFF_REF}"
   project_id          = var.project_id
   name                = "app-gke"
   location            = var.region
@@ -126,7 +134,7 @@ module "gke_cluster" {{
         "storage.tf",
         f"""
 module "assets_bucket" {{
-  source     = "github.com/GoogleCloudPlatform/cloud-foundation-fabric//modules/gcs?ref={CFF_REF}"
+  source     = "{CFF_MODULE_BASE}/gcs?ref={CFF_REF}"
   project_id = var.project_id
   name       = "app-assets-example"
   location   = var.region
@@ -136,7 +144,9 @@ module "assets_bucket" {{
     )
 
     result = json.loads(
-        validate_terraform_workspace(session_id=sid, run_terraform_init=bool(shutil.which("terraform")))
+        validate_terraform_workspace(
+            session_id=sid, run_terraform_init=bool(shutil.which("terraform"))
+        )
     )
     assert result["valid"] is True, result
     assert result["fmt_ok"] is True

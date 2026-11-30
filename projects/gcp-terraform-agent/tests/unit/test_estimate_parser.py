@@ -11,17 +11,19 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+"""Unit tests for Pricing Calculator PDF, CSV, and JSON parsing."""
 
 import csv
 import json
 from pathlib import Path
 
 import pytest
-
-from app.tools.estimate_parser import confirm_resource_selection, parse_estimate_file
+from app.tools.estimate_parser import (
+    confirm_resource_selection,
+    parse_estimate_file,
+)
 from app.tools.workspace import save_uploaded_estimate
-
-SAMPLE_PDF = Path(__file__).resolve().parents[1] / "integration" / "testdata" / "sample.pdf"
+from tests.pdf_fixture import build_sample_pricing_pdf_bytes
 
 
 class _DummySession:
@@ -41,7 +43,7 @@ def test_parse_sample_pdf_extracts_all_12_workloads_without_truncation(
     monkeypatch.setenv("WORKSPACES_ROOT", str(tmp_path / "workspaces"))
     saved = save_uploaded_estimate(
         filename="sample.pdf",
-        payload=SAMPLE_PDF.read_bytes(),
+        payload=build_sample_pricing_pdf_bytes(),
         session_id="sess-pdf-1",
     )
     ctx = _DummyContext("sess-pdf-1")
@@ -57,7 +59,9 @@ def test_parse_sample_pdf_extracts_all_12_workloads_without_truncation(
     assert "PostgreSQL - DEV" in names
     assert "PostgreSQL - PRD" in names
 
-    pg_prd = next(w for w in workloads if w["resource_name"] == "PostgreSQL - PRD")
+    pg_prd = next(
+        w for w in workloads if w["resource_name"] == "PostgreSQL - PRD"
+    )
     assert pg_prd["page"] == 5
     assert pg_prd["service"] == "Cloud SQL"
     assert pg_prd["attributes"]["machine_type"] == "db-perf-optimized-n-64"
@@ -74,9 +78,21 @@ def test_parse_csv_estimate_deterministically(
     csv_path = tmp_path / "estimate.csv"
     with csv_path.open("w", encoding="utf-8", newline="") as handle:
         writer = csv.writer(handle)
-        writer.writerow(["Service", "Description", "Region", "Machine type", "Monthly cost"])
-        writer.writerow(["Cloud Run", "payments-api", "us-central1", "2 vCPU", "$140.00"])
-        writer.writerow(["Cloud SQL", "orders-db", "southamerica-east1", "db-custom-4-16384", "$480.00"])
+        writer.writerow(
+            ["Service", "Description", "Region", "Machine type", "Monthly cost"]
+        )
+        writer.writerow(
+            ["Cloud Run", "payments-api", "us-central1", "2 vCPU", "$140.00"]
+        )
+        writer.writerow(
+            [
+                "Cloud SQL",
+                "orders-db",
+                "southamerica-east1",
+                "db-custom-4-16384",
+                "$480.00",
+            ]
+        )
 
     saved = save_uploaded_estimate(
         filename="estimate.csv",
@@ -95,13 +111,22 @@ def test_confirm_resource_selection_filters_by_index_or_name(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.setenv("WORKSPACES_ROOT", str(tmp_path / "workspaces"))
-    saved = save_uploaded_estimate("sample.pdf", SAMPLE_PDF.read_bytes(), session_id="sess-sel")
+    saved = save_uploaded_estimate(
+        "sample.pdf",
+        build_sample_pricing_pdf_bytes(),
+        session_id="sess-sel",
+    )
     ctx = _DummyContext("sess-sel")
     parse_estimate_file(saved.name, tool_context=ctx)
 
-    res = json.loads(confirm_resource_selection(["10", "GKE - PRD"], tool_context=ctx))
+    res = json.loads(
+        confirm_resource_selection(["10", "GKE - PRD"], tool_context=ctx)
+    )
     names = [w["resource_name"] for w in res["selectedWorkloads"]]
     assert names == ["PostgreSQL - DEV", "GKE - PRD"]
 
-    with pytest.raises(ValueError, match="None of the provided selections matched"):
+    with pytest.raises(
+        ValueError,
+        match="None of the provided selections matched",
+    ):
         confirm_resource_selection(["nonexistent-resource"], tool_context=ctx)

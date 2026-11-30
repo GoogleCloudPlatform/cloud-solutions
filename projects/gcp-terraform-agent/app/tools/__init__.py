@@ -1,3 +1,5 @@
+"""Domain tools for estimate parsing, landing-zone AST, and CFF validation."""
+
 from app.tools.cff_catalog import (
     CFF_MODULE_BASE,
     CFF_MODULE_CATALOG,

@@ -11,6 +11,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+"""Server E2E integration tests for streaming, feedback, and cleanup."""
 
 import json
 import logging
@@ -89,7 +90,7 @@ def wait_for_server(timeout: int = 90, interval: int = 1) -> bool:
         except RequestException:
             pass
         time.sleep(interval)
-    logger.error(f"Server did not become ready within {timeout} seconds")
+    logger.error("Server did not become ready within %s seconds", timeout)
     return False
 
 
@@ -112,12 +113,15 @@ def server_fixture(request: Any) -> Iterator[subprocess.Popen[str]]:
     yield server_process
 
 
-def test_chat_stream(server_fixture: subprocess.Popen[str]) -> None:
+@pytest.mark.usefixtures("server_fixture")
+def test_chat_stream() -> None:
     """Test the chat stream functionality."""
     logger.info("Starting chat stream test")
     # Create session first
     user_id = "test_user_123"
-    session_data = {"state": {"preferred_language": "English", "visit_count": 1}}
+    session_data = {
+        "state": {"preferred_language": "English", "visit_count": 1}
+    }
 
     session_url = f"{BASE_URL}/apps/app/users/{user_id}/sessions"
     session_response = requests.post(
@@ -127,7 +131,7 @@ def test_chat_stream(server_fixture: subprocess.Popen[str]) -> None:
         timeout=60,
     )
     assert session_response.status_code == 200
-    logger.info(f"Session creation response: {session_response.json()}")
+    logger.info("Session creation response: %s", session_response.json())
     session_id = session_response.json()["id"]
 
     # Then send chat message
@@ -173,28 +177,28 @@ def test_chat_stream(server_fixture: subprocess.Popen[str]) -> None:
     assert has_text_content, "Expected at least one event with text content"
 
 
-def test_chat_stream_error_handling(server_fixture: subprocess.Popen[str]) -> None:
+@pytest.mark.usefixtures("server_fixture")
+def test_chat_stream_error_handling() -> None:
     """Test the chat stream error handling."""
     logger.info("Starting chat stream error handling test")
     data = {
-        "input": {"messages": [{"type": "invalid_type", "content": "Cause an error"}]}
+        "input": {
+            "messages": [{"type": "invalid_type", "content": "Cause an error"}]
+        }
     }
     response = requests.post(
         STREAM_URL, headers=HEADERS, json=data, stream=True, timeout=10
     )
 
-    assert response.status_code == 422, (
-        f"Expected status code 422, got {response.status_code}"
-    )
+    assert (
+        response.status_code == 422
+    ), f"Expected status code 422, got {response.status_code}"
     logger.info("Error handling test completed successfully")
 
 
-def test_collect_feedback(server_fixture: subprocess.Popen[str]) -> None:
-    """
-    Test the feedback collection endpoint (/feedback) to ensure it properly
-    logs the received feedback.
-    """
-    # Create sample feedback data
+@pytest.mark.usefixtures("server_fixture")
+def test_collect_feedback() -> None:
+    """Test the feedback collection endpoint (/feedback)."""
     feedback_data = {
         "score": 4,
         "user_id": "test-user-456",
@@ -208,12 +212,14 @@ def test_collect_feedback(server_fixture: subprocess.Popen[str]) -> None:
     assert response.status_code == 200
 
 
-def test_download_zip_and_cleanup(server_fixture: subprocess.Popen[str]) -> None:
-    """Tests zipping the generated IAC files, downloading the archive, and workspace cleanup."""
+@pytest.mark.usefixtures("server_fixture")
+def test_download_zip_and_cleanup() -> None:
+    """Tests zipping generated IaC files, download, and cleanup."""
     logger.info("Starting download and cleanup integration test")
 
-    # Locate/create iac directory relative to project root
-    project_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+    project_dir = os.path.abspath(
+        os.path.join(os.path.dirname(__file__), "..", "..")
+    )
     iac_dir = os.path.join(project_dir, "iac")
     os.makedirs(iac_dir, exist_ok=True)
 
@@ -236,7 +242,9 @@ def test_download_zip_and_cleanup(server_fixture: subprocess.Popen[str]) -> None
         assert res_cl.json().get("status") == "success"
 
         # 3. Assert cleanup actually deleted the files
-        assert not os.path.exists(test_file_path), "Mock file was not deleted by the cleanup API."
+        assert not os.path.exists(
+            test_file_path
+        ), "Mock file was not deleted by the cleanup API."
 
     finally:
         # Cleanup mock file if still there

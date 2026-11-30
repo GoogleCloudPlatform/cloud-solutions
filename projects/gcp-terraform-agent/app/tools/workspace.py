@@ -1,3 +1,5 @@
+"""Session-isolated workspace paths and sanitized upload/IaC helpers."""
+
 import os
 import re
 import shutil
@@ -100,7 +102,8 @@ def save_uploaded_estimate(
         raise ValueError("Uploaded file is empty.")
     if len(payload) > MAX_UPLOAD_BYTES:
         raise ValueError(
-            f"Uploaded file exceeds maximum allowed size of {MAX_UPLOAD_BYTES} bytes."
+            "Uploaded file exceeds maximum allowed size of "
+            f"{MAX_UPLOAD_BYTES} bytes."
         )
 
     base = os.path.basename(filename.replace("\\", "/")).strip()
@@ -110,13 +113,17 @@ def save_uploaded_estimate(
     ext = Path(base).suffix.lower()
     if ext not in ALLOWED_ESTIMATE_EXTENSIONS:
         raise ValueError(
-            f"Unsupported file type '{ext}'. Allowed formats: .pdf, .csv, .json."
+            f"Unsupported file type '{ext}'. "
+            "Allowed formats: .pdf, .csv, .json."
         )
 
     if ext == ".pdf" and not payload.startswith(b"%PDF-"):
         raise ValueError("Invalid PDF payload: missing %PDF- file signature.")
 
-    safe_stem = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(base).stem).strip("._") or "estimate"
+    safe_stem = (
+        re.sub(r"[^A-Za-z0-9._-]+", "_", Path(base).stem).strip("._")
+        or "estimate"
+    )
     unique_name = f"{uuid.uuid4().hex[:8]}_{safe_stem}{ext}"
 
     uploads_dir = get_uploads_dir(session_id=session_id).resolve()

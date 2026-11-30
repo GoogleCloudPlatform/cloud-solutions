@@ -11,41 +11,49 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+"""Security, path traversal, SSRF, auth, and session isolation tests."""
 
 import io
-import os
 import zipfile
 from pathlib import Path
 
 import pytest
-from fastapi.testclient import TestClient
-
-os.environ.setdefault("INTEGRATION_TEST", "TRUE")
-
 from app.fast_api_app import app
 from app.tools.landing_zone import validate_public_https_git_url
 from app.tools.terraform_validator import write_terraform_file
 from app.tools.workspace import save_uploaded_estimate
-
-SAMPLE_PDF = Path(__file__).resolve().parents[1] / "integration" / "testdata" / "sample.pdf"
+from fastapi.testclient import TestClient
+from tests.pdf_fixture import build_sample_pricing_pdf_bytes
 
 
 def test_upload_blocks_path_traversal_and_invalid_payloads(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.setenv("WORKSPACES_ROOT", str(tmp_path / "workspaces"))
+    sample_pdf_bytes = build_sample_pricing_pdf_bytes()
 
     with pytest.raises(ValueError, match=r"Missing %PDF-|Invalid PDF payload"):
-        save_uploaded_estimate("bad.pdf", b"not a real pdf", session_id="sess-1")
+        save_uploaded_estimate(
+            "bad.pdf", b"not a real pdf", session_id="sess-1"
+        )
 
     with pytest.raises(ValueError, match="Unsupported file type"):
         save_uploaded_estimate("script.py", b"print(1)", session_id="sess-1")
 
     with pytest.raises(ValueError, match="Invalid session_id"):
-        save_uploaded_estimate("sample.pdf", SAMPLE_PDF.read_bytes(), session_id="../escape")
+        save_uploaded_estimate(
+            "sample.pdf",
+            sample_pdf_bytes,
+            session_id="../escape",
+        )
 
-    saved = save_uploaded_estimate("../../etc/passwd.pdf", SAMPLE_PDF.read_bytes(), session_id="sess-1")
-    assert saved.parent == (tmp_path / "workspaces" / "sess-1" / "uploads").resolve()
+    saved = save_uploaded_estimate(
+        "../../etc/passwd.pdf",
+        sample_pdf_bytes,
+        session_id="sess-1",
+    )
+    expected_parent = (tmp_path / "workspaces" / "sess-1" / "uploads").resolve()
+    assert saved.parent == expected_parent
 
 
 def test_git_url_validation_rejects_local_and_private_targets() -> None:
@@ -70,7 +78,10 @@ def test_fastapi_session_isolation_and_bearer_auth(
     monkeypatch.delenv("PORTAL_API_TOKEN", raising=False)
     client = TestClient(app)
 
-    assert client.get("/portal").status_code == 200
+    portal_resp = client.get("/portal")
+    assert portal_resp.status_code == 200
+    assert "marked.min.js" not in portal_resp.text
+    assert "function formatMarkdown(" in portal_resp.text
 
     write_terraform_file(
         "variables.tf",
@@ -79,7 +90,10 @@ def test_fastapi_session_isolation_and_bearer_auth(
     )
     write_terraform_file(
         "variables.tf",
-        'variable "project_id" {\n  type = string\n}\nvariable "env" {\n  type = string\n}\n',
+        (
+            'variable "project_id" {\n  type = string\n}\n'
+            'variable "env" {\n  type = string\n}\n'
+        ),
         session_id="beta",
     )
 
