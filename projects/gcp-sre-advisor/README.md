@@ -406,10 +406,10 @@ provisioned services dynamically via Managed Remote MCP endpoints and
 Two optional skills in `.agents/skills/` extend IDE coding workflows for
 engineers acting on advisor findings:
 
-- [sre-remediation-assistant](.agents/skills/sre-remediation-assistant/SKILL.md):
+- [sre-remediation-assistant](.agents/skills/sre-remediation-assistant/SKILL.md)
   Validates live baseline state with Managed Remote MCPs
   (`mcp_config.example.json`), resolves the workload's `change_delivery_model`,
   and prepares validated IaC diffs or runbook sequences.
-- [workload-profile-bootstrapper](.agents/skills/workload-profile-bootstrapper/SKILL.md):
+- [workload-profile-bootstrapper](.agents/skills/workload-profile-bootstrapper/SKILL.md)
   Bootstraps, validates, checks drift, and publishes new Workload Profiles from
   Cloud Asset Inventory and workspace repositories.

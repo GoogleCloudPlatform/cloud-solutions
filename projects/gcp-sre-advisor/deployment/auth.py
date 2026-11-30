@@ -68,7 +68,8 @@ class GcloudAccountCredentials(BaseCredentials):
         """Returns the quota project ID associated with these credentials."""
         return self._quota_project_id
 
-    def refresh(self, _request) -> None:
+    def refresh(self, request) -> None:
+        del request
         out = subprocess.check_output(
             [
                 "gcloud",

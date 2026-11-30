@@ -51,7 +51,8 @@ class _GcloudCliCredentials(BaseCredentials):
         self._account = account
         self.refresh(None)
 
-    def refresh(self, _request: Any) -> None:
+    def refresh(self, request: Any) -> None:
+        del request
         out = subprocess.check_output(
             [
                 "gcloud",
