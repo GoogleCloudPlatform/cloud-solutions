@@ -39,6 +39,7 @@
 /projects/gemini-powered-migrations-to-google-cloud/                  @aburhan @ferrarimarco @gitrey
 /projects/generative-media-shot-production/                           @gushob21
 /projects/gke-crossgen-storage-aware-ccc/                             @rohinikrishna05
+/projects/gke-hyperdisk-quota-preflight/                              @sri7vasu
 /projects/gke-migration-agent/                                        @aburhan @rohinikrishna05
 /projects/gke-migration-agent/ingress2gateway/                        @rohinikrishna05
 /projects/gke-optimization/binpacker/                                 @GoogleCloudPlatform/cloud-solutions-the-repo-admin
