@@ -1,0 +1,58 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+license: Apache-2.0
+file_type: demo
+type: guided_doc
+title: Windows Server on Amazon EC2 to Compute Engine
+thumbnail_summary: Lift and shift a Windows Server 2025 IIS site from Amazon EC2 to Compute Engine behind a single IP address using Migration Center and Migrate to Virtual Machines.
+
+purpose: |
+  * Migrate a running Windows Server 2025 IIS site from Amazon EC2 to Compute Engine without rebuilding the server or reinstalling the app.
+  * Discover the EC2 instance in Migration Center to size a primary N4 target and an N2 capacity fallback, factoring in pay-as-you-go Windows licensing.
+  * Replicate the boot and data volumes from EBS snapshots with Migrate to Virtual Machines, then boot and verify a test clone in an isolated subnet before touching live traffic.
+  * Cut over to Compute Engine and shift Application Load Balancer traffic over HA VPN with Terraform, keeping the same client IP address.
+  * Finalize the migration and attach a daily snapshot schedule to the migrated VM's disks.
+
+business_value: |
+  * **Up-front cost estimates:** See monthly Google Cloud estimates for both primary and fallback machine series, including pay-as-you-go Windows Server licensing, before committing to a move.
+  * **Test before cutting over:** Boot an isolated clone to confirm the app runs on Compute Engine while the original EC2 instance keeps serving users.
+  * **Reversible cut-over:** Keeping the public IP on the load balancer avoids DNS changes. Until you finalize the migration, you can restart the EC2 instance and send traffic back to it.
+
+technical_value: |
+  * **No migration agents inside Windows:** Discovery queries the AWS API directly, and replication reads EBS snapshots instead of requiring agent software inside the guest OS.
+  * **Guest cleanup on first boot:** A PowerShell startup script removes EC2Launch and the SSM Agent, activates Windows against Google's KMS server, switches time sync to the metadata server, and turns automatic Windows updates back on.
+  * **Hybrid routing on one IP:** A hybrid connectivity network endpoint group forwards traffic to AWS over HA VPN before cut-over. Once the migrated VM is running, setting two Terraform variables attaches it and shifts traffic to Compute Engine.
+  * **Repeatable setup and teardown:** Terraform builds the AWS and Google Cloud environments from scratch, and one cleanup script tears the demo resources back down when you're done.
+
+owner: ameenahb
+team_owner: 2175442982642
+channel_id: 84
+demo_guide: https://googlecloudplatform.github.io/cloud-solutions/migrate-from-aws-to-google-cloud/windows-ec2-to-compute-engine
+
+artifacts:
+  - title: Code Repository
+    type: code_repo
+    link: https://github.com/GoogleCloudPlatform/cloud-solutions/tree/main/projects/migrate-from-aws-to-google-cloud/windows-ec2-to-compute-engine
+
+featured_artifact_title: Code Repository
+
+industries:
+  - all
+
+products:
+  - compute_engine
+  - migrate_to_virtual_machines
+  - migration_center
+  - cloud_load_balancing
+  - cloud_vpn
