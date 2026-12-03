@@ -18,53 +18,31 @@ includes test scenarios and a Terraform testbed that runs no nodes.
 ## Architecture
 
 ```mermaid
-flowchart TB
-    subgraph Inputs ["Inputs"]
-        Plan["Scale-out plan, written by the operator or taken from a scenario"]
-        Manifests["ComputeClass, StorageClass, VolumeAttributesClass, StatefulSet, and PersistentVolumeClaim manifests"]
-        Quota["Live quota: regions describe, Cloud Quotas regional and zonal limits, and disks list usage, or an offline snapshot"]
+flowchart LR
+    Cluster["`GKE cluster or
+    Terraform testbed`"] -->|kubectl get| Discover
+    Plan["Scale-out plan"] -->|--plan| CLI
+    Quota["`Live quota or
+    offline snapshot`"] -->|"`--live or
+    --quota-snapshot-json`"| CLI
+    subgraph Skill ["Agent Skill: steps 1 to 3 are read-only"]
+        direction LR
+        Discover["`1\. Export
+        manifests`"] -->|--manifests| CLI["`2\. Pre-flight CLI:
+        size and validate`"]
+        CLI -->|writes| Out["`Reports, QIR script,
+        CSV payload, snapshot`"]
+        Out --> Report["`3\. Present report
+        and dry-run QIRs`"]
     end
-
-    subgraph Testbed ["Terraform testbed (terraform/)"]
-        Cluster["Zonal GKE Standard cluster without node pools"]
-        Scenarios["Scenario bundles and offline quota snapshot"]
-    end
-
-    subgraph Skill ["Agent Skill (.agents/skills/gke-hyperdisk-quota-preflight)"]
-        Discover["Step 1: read-only discovery"]
-        Run["Step 2: run hyperdisk_preflight.py"]
-        Present["Step 3: present the report and QIRs for approval"]
-    end
-
-    subgraph CLI ["Pre-flight CLI (hyperdisk_preflight.py)"]
-        Size["Worst-case demand sizing"]
-        Ceiling["Validator registry: check_regional_hyperdisk_80tib_ceiling"]
-        Writer["Report writer"]
-    end
-
-    subgraph Outputs ["Outputs"]
-        Reports["JSON and Markdown assessment reports"]
-        Script["Human-confirmed QIR script"]
-        Payload["Multi-project QIR CSV payload"]
-        Snapshot["quota_snapshot.json from live runs"]
-    end
-
-    Cluster --> Discover
-    Discover --> Manifests
-    Scenarios --> Plan
-    Plan --> Run
-    Manifests --> Run
-    Run --> Size
-    Quota -->|"--live or --quota-snapshot-json"| Size
-    Size --> Ceiling
-    Ceiling --> Writer
-    Writer --> Reports
-    Writer --> Script
-    Writer --> Payload
-    Writer --> Snapshot
-    Reports --> Present
-    Script --> Present
+    Report -->|approval| Operator["`Operator submits QIRs
+    with a typed submit`"]
+    Operator -.->|rerun after the grant| CLI
 ```
+
+With `--live`, the CLI reads `gcloud compute regions describe`, the Cloud
+Quotas regional and zonal limits, and `gcloud compute disks list` usage. With
+`--quota-snapshot-json`, it replays an offline snapshot instead.
 
 ### Components
 
