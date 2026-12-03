@@ -1,0 +1,58 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# EXAMPLE TEMPLATE - DO NOT DEPLOY
+#
+# Scale-out plan template for hyperdisk_preflight.py. Copy this file and
+# replace the example values. Append the Kubernetes manifests that the plan
+# references as additional YAML documents, or pass them to the CLI with
+# --manifests.
+scaleOutPlan:
+  # Plan name for reports and quota increase request justifications. Start
+  # with a letter or digit, use at most 100 characters, and use only letters,
+  # digits, spaces, and the characters . _ : / ( ) -.
+  name: example-scale-out
+  # Safety headroom percentage that the CLI adds to the worst-case demand.
+  headroomPercent: 20
+  # Contact email for quota increase requests. Use a Google account with the
+  # cloudquotas.quotas.update permission on every project in the plan, not an
+  # unprivileged mailing alias. Otherwise, Cloud Quotas denies any request that
+  # needs follow-up information.
+  contactEmail: platform-team@example.com
+  # Defaults for clusters that do not set their own project and region. The
+  # --project-id and --region flags override every cluster.
+  projectId: example-project
+  region: us-central1
+  clusters:
+    - name: example-cluster
+      # Optional per-cluster overrides of the plan defaults.
+      projectId: example-project
+      region: us-central1
+      # Peak node count that each ComputeClass reaches during the scale-out.
+      # The CLI treats every node as net-new Hyperdisk Balanced demand. Name
+      # custom ComputeClasses from the manifests. The CLI does not support
+      # built-in ComputeClasses, such as Scale-Out.
+      computeClasses:
+        - name: example-compute-class
+          targetNodes: 10
+      # StatefulSets whose volume claim templates provision new volumes.
+      # targetReplicas overrides spec.replicas.
+      statefulSets:
+        - name: example-database
+          namespace: default
+          targetReplicas: 3
+      # Standalone PersistentVolumeClaims that the scale-out creates.
+      persistentVolumeClaims:
+        - name: example-shared-volume
+          namespace: default

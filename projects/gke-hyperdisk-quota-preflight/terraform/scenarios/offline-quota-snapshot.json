@@ -1,0 +1,96 @@
+[
+  {
+    "kind": "compute#region",
+    "name": "us-central1",
+    "description": "Offline sample of gcloud compute regions describe output for air-gapped pre-flight testing. It models the commonly observed 80 TiB (81,920 GB) Hyperdisk Balanced regional ceiling with 4,096 GB in use. It omits selfLink so it applies to any project ID in us-central1.",
+    "status": "UP",
+    "quotas": [
+      {
+        "metric": "CPUS",
+        "limit": 2400.0,
+        "usage": 96.0
+      },
+      {
+        "metric": "DISKS_TOTAL_GB",
+        "limit": 409600.0,
+        "usage": 1024.0
+      },
+      {
+        "metric": "SSD_TOTAL_GB",
+        "limit": 81920.0,
+        "usage": 2048.0
+      },
+      {
+        "metric": "HDB_TOTAL_GB",
+        "limit": 81920.0,
+        "usage": 4096.0
+      },
+      {
+        "metric": "HDB_TOTAL_IOPS",
+        "limit": -1.0,
+        "usage": 0.0
+      },
+      {
+        "metric": "HDB_TOTAL_THROUGHPUT",
+        "limit": -1.0,
+        "usage": 0.0
+      }
+    ]
+  },
+  {
+    "kind": "compute#region",
+    "name": "us-east4",
+    "description": "Offline sample for the multi-project scenario. It models the commonly observed 80 TiB (81,920 GB) Hyperdisk Balanced regional ceiling with 60 TiB (61,440 GB) already in use. It omits selfLink so it applies to any project ID in us-east4.",
+    "status": "UP",
+    "quotas": [
+      {
+        "metric": "CPUS",
+        "limit": 2400.0,
+        "usage": 0.0
+      },
+      {
+        "metric": "HDB_TOTAL_GB",
+        "limit": 81920.0,
+        "usage": 61440.0
+      },
+      {
+        "metric": "HDB_TOTAL_IOPS",
+        "limit": -1.0,
+        "usage": 0.0
+      },
+      {
+        "metric": "HDB_TOTAL_THROUGHPUT",
+        "limit": -1.0,
+        "usage": 0.0
+      }
+    ]
+  },
+  {
+    "kind": "compute#region",
+    "name": "europe-west4",
+    "description": "Offline sample for the multi-project scenario. It models the commonly observed 80 TiB (81,920 GB) Hyperdisk Balanced regional ceiling with no usage. It omits selfLink so it applies to any project ID in europe-west4.",
+    "status": "UP",
+    "quotas": [
+      {
+        "metric": "CPUS",
+        "limit": 2400.0,
+        "usage": 0.0
+      },
+      {
+        "metric": "HDB_TOTAL_GB",
+        "limit": 81920.0,
+        "usage": 0.0
+      },
+      {
+        "metric": "HDB_TOTAL_IOPS",
+        "limit": -1.0,
+        "usage": 0.0
+      },
+      {
+        "metric": "HDB_TOTAL_THROUGHPUT",
+        "limit": -1.0,
+        "usage": 0.0
+      }
+    ]
+  }
+]

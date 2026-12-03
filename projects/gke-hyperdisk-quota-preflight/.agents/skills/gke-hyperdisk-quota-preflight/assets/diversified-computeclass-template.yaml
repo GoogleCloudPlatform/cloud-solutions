@@ -1,0 +1,65 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# EXAMPLE TEMPLATE - DO NOT DEPLOY
+#
+# Stateful ComputeClass with a mixed priority ladder and a dynamic
+# StorageClass. The ladder pairs fourth-generation (Gen 4) rungs that use
+# Hyperdisk Balanced boot disks with an older-generation rung that uses a
+# Persistent Disk boot disk. The pre-flight CLI sizes every node with the
+# largest Hyperdisk Balanced boot disk across the rungs, and sizes volumes of
+# the dynamic StorageClass as Hyperdisk Balanced, the worst case for Hyperdisk
+# quota. Confirm that the cluster version supports the dynamic disk type before
+# you adapt this template.
+apiVersion: cloud.google.com/v1
+kind: ComputeClass
+metadata:
+  name: diversified-stateful
+spec:
+  nodePoolAutoCreation:
+    enabled: true
+  priorities:
+    - machineFamily: n4 # IMPORTANT: Align machineFamily with your existing committed use discounts (CUDs) and reservations
+      minCores: 8
+      spot: false
+      storage:
+        bootDiskType: hyperdisk-balanced
+        bootDiskSize: 100
+    - machineFamily: c4 # IMPORTANT: Align machineFamily with your existing committed use discounts (CUDs) and reservations
+      minCores: 8
+      spot: false
+      storage:
+        bootDiskType: hyperdisk-balanced
+        bootDiskSize: 100
+    - machineFamily: n2 # IMPORTANT: Align machineFamily with your existing committed use discounts (CUDs) and reservations
+      minCores: 8
+      spot: false
+      storage:
+        bootDiskType: pd-balanced
+        bootDiskSize: 100
+  whenUnsatisfiable: DoNotScaleUp
+---
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: diversified-rwo
+provisioner: pd.csi.storage.gke.io
+volumeBindingMode: WaitForFirstConsumer
+allowVolumeExpansion: true
+parameters:
+  # Kubernetes requires string values for StorageClass parameters.
+  type: dynamic
+  pd-type: pd-balanced
+  hyperdisk-type: hyperdisk-balanced
+  use-allowed-disk-topology: "true"

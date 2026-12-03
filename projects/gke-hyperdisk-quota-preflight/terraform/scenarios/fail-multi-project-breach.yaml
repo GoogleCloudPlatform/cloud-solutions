@@ -1,0 +1,78 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# EXAMPLE TEMPLATE - DO NOT DEPLOY
+#
+# Scenario: an enterprise scale-out across three projects in three regions.
+# Each region has its own Hyperdisk Balanced quota, so the pre-flight check
+# evaluates every project and region separately.
+# Expected pre-flight verdict: FAIL with one quota increase request (QIR) for
+# each of the two regions that breach the 80 TiB (81,920 GB) limit.
+#
+# Worst-case demand before the 20% safety headroom, with 100 GB Hyperdisk
+# Balanced boot disks on the n4 rung:
+#   retail-east-project, us-east4: 256 nodes = 25,600 GB. The region already
+#     uses 61,440 GB, so the projected usage with the safety headroom is
+#     61,440 + 30,720 = 92,160 GB.
+#   retail-eu-project, europe-west4: 900 nodes = 90,000 GB. The projected
+#     usage with the safety headroom is 108,000 GB.
+#   example-project, us-central1: 10 nodes = 1,000 GB. The region already
+#     uses 4,096 GB, so the projected usage with the safety headroom is
+#     4,096 + 1,200 = 5,296 GB, which fits under the ceiling.
+scaleOutPlan:
+  name: fail-multi-project-breach
+  headroomPercent: 20
+  contactEmail: platform-team@example.com
+  clusters:
+    - name: retail-east
+      projectId: retail-east-project
+      region: us-east4
+      computeClasses:
+        - name: retail-scaleout
+          targetNodes: 256
+    - name: retail-eu
+      projectId: retail-eu-project
+      region: europe-west4
+      computeClasses:
+        - name: retail-scaleout
+          targetNodes: 900
+    - name: retail-central
+      projectId: example-project
+      region: us-central1
+      computeClasses:
+        - name: retail-scaleout
+          targetNodes: 10
+---
+# EXAMPLE TEMPLATE - DO NOT DEPLOY
+apiVersion: cloud.google.com/v1
+kind: ComputeClass
+metadata:
+  name: retail-scaleout
+spec:
+  nodePoolAutoCreation:
+    enabled: true
+  priorities:
+    - machineFamily: n4 # IMPORTANT: Align machineFamily with your existing committed use discounts (CUDs) and reservations
+      minCores: 16
+      spot: false
+      storage:
+        bootDiskType: hyperdisk-balanced
+        bootDiskSize: 100
+    - machineFamily: n2 # IMPORTANT: Align machineFamily with your existing committed use discounts (CUDs) and reservations
+      minCores: 16
+      spot: false
+      storage:
+        bootDiskType: pd-balanced
+        bootDiskSize: 100
+  whenUnsatisfiable: DoNotScaleUp

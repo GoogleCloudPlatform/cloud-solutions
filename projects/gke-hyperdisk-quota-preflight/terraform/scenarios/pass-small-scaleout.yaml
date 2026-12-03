@@ -1,0 +1,118 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# EXAMPLE TEMPLATE - DO NOT DEPLOY
+#
+# Scenario: a small fourth-generation (Gen 4) scale-out that fits within the
+# 80 TiB (81,920 GB) regional Hyperdisk Balanced limit of the offline snapshot.
+# Expected pre-flight verdict: PASS.
+#
+# Worst-case demand before the 20% safety headroom:
+#   3 nodes x 50 GB Hyperdisk Balanced boot disks = 150 GB
+#   3 replicas x 50 GiB Hyperdisk Balanced volumes = 150 GB
+#
+# The first document is the scale-out plan that the pre-flight CLI reads. The
+# remaining documents are the Kubernetes manifests that the plan references.
+scaleOutPlan:
+  name: pass-small-scaleout
+  headroomPercent: 20
+  projectId: example-project
+  region: us-central1
+  clusters:
+    - name: gke-testbed
+      computeClasses:
+        - name: gen4-general
+          targetNodes: 3
+      statefulSets:
+        - name: orders-db
+          namespace: default
+          targetReplicas: 3
+---
+# EXAMPLE TEMPLATE - DO NOT DEPLOY
+apiVersion: cloud.google.com/v1
+kind: ComputeClass
+metadata:
+  name: gen4-general
+spec:
+  nodePoolAutoCreation:
+    enabled: true
+  priorities:
+    - machineFamily: n4 # IMPORTANT: Align machineFamily with your existing committed use discounts (CUDs) and reservations
+      minCores: 4
+      spot: false
+      storage:
+        bootDiskType: hyperdisk-balanced
+        bootDiskSize: 50
+    - machineFamily: n4d # IMPORTANT: Align machineFamily with your existing committed use discounts (CUDs) and reservations
+      minCores: 4
+      spot: false
+      storage:
+        bootDiskType: hyperdisk-balanced
+        bootDiskSize: 50
+    - machineFamily: c4 # IMPORTANT: Align machineFamily with your existing committed use discounts (CUDs) and reservations
+      minCores: 4
+      spot: false
+      storage:
+        bootDiskType: hyperdisk-balanced
+        bootDiskSize: 50
+  whenUnsatisfiable: DoNotScaleUp
+---
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: hyperdisk-balanced-rwo
+provisioner: pd.csi.storage.gke.io
+volumeBindingMode: WaitForFirstConsumer
+allowVolumeExpansion: true
+parameters:
+  # Kubernetes requires string values for StorageClass parameters.
+  type: hyperdisk-balanced
+  provisioned-iops-on-create: "3600"
+  provisioned-throughput-on-create: "200Mi"
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: orders-db
+  namespace: default
+spec:
+  serviceName: orders-db
+  replicas: 3
+  selector:
+    matchLabels:
+      app: orders-db
+  template:
+    metadata:
+      labels:
+        app: orders-db
+    spec:
+      nodeSelector:
+        cloud.google.com/compute-class: gen4-general
+      containers:
+        # Placeholder image: the pre-flight CLI evaluates only storage fields.
+        - name: orders-db
+          image: registry.k8s.io/pause:3.10
+          volumeMounts:
+            - name: data
+              mountPath: /data
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes:
+          - ReadWriteOnce
+        storageClassName: hyperdisk-balanced-rwo
+        resources:
+          requests:
+            storage: 50Gi

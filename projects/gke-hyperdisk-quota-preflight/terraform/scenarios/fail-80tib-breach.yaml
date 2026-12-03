@@ -1,0 +1,121 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# EXAMPLE TEMPLATE - DO NOT DEPLOY
+#
+# Scenario: a large fourth-generation (Gen 4) scale-out whose worst-case
+# Hyperdisk Balanced demand breaches the 80 TiB (81,920 GB) regional limit of
+# the offline snapshot once the pre-flight check adds current usage and the
+# 20% safety headroom.
+# Expected pre-flight verdict: FAIL with a quota increase request (QIR).
+#
+# Worst-case demand before the 20% safety headroom:
+#   300 nodes x 200 GB boot disks (largest Hyperdisk rung: c4) = 60,000 GB
+#   20 replicas x 1 TiB (1,024 GB) Hyperdisk Balanced volumes   = 20,480 GB
+#
+# The raw demand of 80,480 GB alone fits under 81,920 GB, but the 4,096 GB in
+# use and the safety headroom push the projected usage to 100,672 GB.
+scaleOutPlan:
+  name: fail-80tib-breach
+  headroomPercent: 20
+  projectId: example-project
+  region: us-central1
+  contactEmail: platform-team@example.com
+  clusters:
+    - name: gke-testbed
+      computeClasses:
+        - name: gen4-scaleout
+          targetNodes: 300
+      statefulSets:
+        - name: ledger-db
+          namespace: payments
+          targetReplicas: 20
+---
+# EXAMPLE TEMPLATE - DO NOT DEPLOY
+apiVersion: cloud.google.com/v1
+kind: ComputeClass
+metadata:
+  name: gen4-scaleout
+spec:
+  nodePoolAutoCreation:
+    enabled: true
+  priorities:
+    - machineFamily: n4 # IMPORTANT: Align machineFamily with your existing committed use discounts (CUDs) and reservations
+      minCores: 16
+      spot: false
+      storage:
+        bootDiskType: hyperdisk-balanced
+        bootDiskSize: 150
+    - machineFamily: c4 # IMPORTANT: Align machineFamily with your existing committed use discounts (CUDs) and reservations
+      minCores: 16
+      spot: false
+      storage:
+        bootDiskType: hyperdisk-balanced
+        bootDiskSize: 200
+    - machineFamily: n4d # IMPORTANT: Align machineFamily with your existing committed use discounts (CUDs) and reservations
+      minCores: 16
+      spot: false
+      storage:
+        bootDiskType: hyperdisk-balanced
+        bootDiskSize: 150
+  whenUnsatisfiable: DoNotScaleUp
+---
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: hyperdisk-balanced-perf
+provisioner: pd.csi.storage.gke.io
+volumeBindingMode: WaitForFirstConsumer
+allowVolumeExpansion: true
+parameters:
+  # Kubernetes requires string values for StorageClass parameters.
+  type: hyperdisk-balanced
+  provisioned-iops-on-create: "6000"
+  provisioned-throughput-on-create: "300Mi"
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: ledger-db
+  namespace: payments
+spec:
+  serviceName: ledger-db
+  replicas: 6
+  selector:
+    matchLabels:
+      app: ledger-db
+  template:
+    metadata:
+      labels:
+        app: ledger-db
+    spec:
+      nodeSelector:
+        cloud.google.com/compute-class: gen4-scaleout
+      containers:
+        # Placeholder image: the pre-flight CLI evaluates only storage fields.
+        - name: ledger-db
+          image: registry.k8s.io/pause:3.10
+          volumeMounts:
+            - name: data
+              mountPath: /data
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes:
+          - ReadWriteOnce
+        storageClassName: hyperdisk-balanced-perf
+        resources:
+          requests:
+            storage: 1Ti
