@@ -1,0 +1,798 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta content="width=device-width, initial-scale=1.0" name="viewport">
+  <title>GCP Terraform Agent</title>
+  <style>
+    :root {
+      --google-blue: #4285f4;
+      --google-green: #34a853;
+      --google-red: #ea4335;
+      --google-yellow: #fbbc05;
+      --slate-dark: #202124;
+      --slate-grey: #5f6368;
+      --slate-light: #f8f9fa;
+      --border-color: #dadce0;
+    }
+
+    body {
+      background-color: var(--slate-light);
+      color: var(--slate-dark);
+      font-family: Roboto, 'Helvetica Neue', sans-serif;
+      line-height: 1.5;
+      margin: 0;
+      padding: 0;
+    }
+
+    .header {
+      align-items: center;
+      background-color: #fff;
+      border-bottom: 1px solid var(--border-color);
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
+      display: flex;
+      height: 64px;
+      justify-content: space-between;
+      padding: 0 24px;
+    }
+
+    .header__title {
+      align-items: center;
+      display: flex;
+      font-size: 20px;
+      font-weight: 500;
+      gap: 12px;
+    }
+
+    .header__logo {
+      background-color: var(--google-blue);
+      border-radius: 4px;
+      height: 24px;
+      width: 24px;
+    }
+
+    .header__status {
+      align-items: center;
+      background-color: #e8f0fe;
+      border-radius: 16px;
+      color: var(--google-blue);
+      display: flex;
+      font-size: 13px;
+      font-weight: 500;
+      gap: 8px;
+      padding: 4px 12px;
+    }
+
+    .status-dot {
+      background-color: var(--google-blue);
+      border-radius: 50%;
+      height: 8px;
+      width: 8px;
+    }
+
+    .status-dot--active {
+      background-color: var(--google-green);
+    }
+
+    .status-dot--error {
+      background-color: var(--google-red);
+    }
+
+    .main {
+      display: grid;
+      gap: 24px;
+      grid-template-columns: 1.2fr 0.8fr;
+      height: calc(100vh - 112px);
+      padding: 24px;
+    }
+
+    @media (max-width: 1024px) {
+      .main {
+        grid-template-columns: 1fr;
+        height: auto;
+      }
+    }
+
+    .panel {
+      background-color: #fff;
+      border: 1px solid var(--border-color);
+      border-radius: 8px;
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      height: 100%;
+    }
+
+    .panel__header {
+      background-color: #fff;
+      border-bottom: 1px solid var(--border-color);
+      font-size: 16px;
+      font-weight: 500;
+      padding: 16px 24px;
+    }
+
+    .panel__body {
+      display: flex;
+      flex-direction: column;
+      flex-grow: 1;
+      overflow: hidden;
+    }
+
+    .message {
+      display: flex;
+      gap: 12px;
+      max-width: 85%;
+      align-self: flex-start;
+      margin-bottom: 8px;
+    }
+
+    .message--user {
+      align-self: flex-end;
+      flex-direction: row-reverse;
+    }
+
+    .message__avatar {
+      border-radius: 50%;
+      width: 36px;
+      height: 36px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: bold;
+      flex-shrink: 0;
+      font-size: 14px;
+    }
+
+    .message__avatar--agent {
+      background-color: var(--google-blue);
+      color: white;
+    }
+
+    .message__avatar--user {
+      background-color: var(--slate-grey);
+      color: white;
+    }
+
+    .message__bubble {
+      border: 1px solid var(--border-color);
+      border-radius: 8px;
+      padding: 12px 16px;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
+      font-size: 14px;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    .message--agent .message__bubble {
+      background-color: white;
+    }
+
+    .message--user .message__bubble {
+      background-color: #e8f0fe;
+      border-color: #d2e3fc;
+    }
+
+    .message__bubble table {
+      border-collapse: collapse;
+      margin: 12px 0;
+      width: 100%;
+      font-size: 13px;
+    }
+
+    .message__bubble th, .message__bubble td {
+      border: 1px solid var(--border-color);
+      padding: 8px 12px;
+      text-align: left;
+    }
+
+    .message__bubble th {
+      background-color: var(--slate-light);
+      font-weight: 500;
+    }
+
+    .message__bubble pre {
+      background-color: #f1f3f4;
+      border-radius: 4px;
+      padding: 12px;
+      overflow-x: auto;
+      margin: 12px 0;
+    }
+
+    .message__bubble code {
+      font-family: 'Roboto Mono', monospace;
+      font-size: 13px;
+      background-color: #f1f3f4;
+      padding: 2px 4px;
+      border-radius: 2px;
+    }
+
+    .message__bubble pre code {
+      background-color: transparent;
+      padding: 0;
+    }
+
+    .message__bubble ul, .message__bubble ol {
+      margin: 8px 0;
+      padding-left: 20px;
+    }
+
+    .btn {
+      align-items: center;
+      border: 1px solid transparent;
+      border-radius: 4px;
+      cursor: pointer;
+      display: flex;
+      font-size: 14px;
+      font-weight: 500;
+      gap: 8px;
+      justify-content: center;
+      padding: 10px 16px;
+      transition: background-color 0.2s, box-shadow 0.2s;
+    }
+
+    .btn--primary {
+      background-color: var(--google-blue);
+      color: #fff;
+    }
+
+    .btn--primary:hover {
+      background-color: #3b78e7;
+      box-shadow: 0 1px 3px rgba(66, 133, 244, 0.3);
+    }
+
+    .btn--secondary {
+      background-color: #fff;
+      border-color: var(--border-color);
+      color: var(--slate-dark);
+    }
+
+    .btn--secondary:hover {
+      background-color: #f8f9fa;
+    }
+
+    .terminal {
+      background-color: var(--slate-dark);
+      border-radius: 6px;
+      color: #fff;
+      display: flex;
+      flex-direction: column;
+      height: 100%;
+      overflow: hidden;
+    }
+
+    .terminal__header {
+      align-items: center;
+      background-color: #303134;
+      border-bottom: 1px solid #484a4d;
+      display: flex;
+      gap: 8px;
+      padding: 8px 16px;
+    }
+
+    .terminal__dots {
+      display: flex;
+      gap: 6px;
+    }
+
+    .terminal__dot {
+      border-radius: 50%;
+      height: 10px;
+      width: 10px;
+    }
+
+    .terminal__dot--red { background-color: #ff5f56; }
+    .terminal__dot--yellow { background-color: #ffbd2e; }
+    .terminal__dot--green { background-color: #27c93f; }
+
+    .terminal__content {
+      flex-grow: 1;
+      overflow-y: auto;
+      padding: 16px;
+      white-space: pre-wrap;
+    }
+
+    .tabs {
+      border-bottom: 1px solid var(--border-color);
+      display: flex;
+      gap: 4px;
+      padding: 0 16px;
+    }
+
+    .tab {
+      background-color: transparent;
+      border: none;
+      border-bottom: 2px solid transparent;
+      color: var(--slate-grey);
+      cursor: pointer;
+      font-size: 14px;
+      font-weight: 500;
+      padding: 12px 16px;
+    }
+
+    .tab--active {
+      border-bottom-color: var(--google-blue);
+      color: var(--google-blue);
+    }
+  </style>
+</head>
+<body>
+
+  <header class="header">
+    <div class="header__title">
+      <div class="header__logo"></div>
+      GCP Terraform Agent
+    </div>
+    <div class="header__status" id="status-badge">
+      <div class="status-dot" id="status-dot"></div>
+      <span id="status-text">Connecting...</span>
+    </div>
+  </header>
+
+  <main class="main">
+
+    <!-- Left Pane: Conversational Chat Console -->
+    <section class="panel">
+      <div class="panel__header">Agent Chat</div>
+      <div class="panel__body">
+
+        <!-- Chat History -->
+        <div id="chat-history" style="flex-grow: 1; overflow-y: auto; padding: 20px; display: flex; flex-direction: column; gap: 16px; background-color: #fafafa;">
+          <div class="message message--agent">
+            <div class="message__avatar message__avatar--agent">A</div>
+            <div class="message__bubble">Welcome to the GCP Cloud Foundation Fabric Multi-Agent System!
+
+<strong>How to get started:</strong>
+1. Go to the <a href="https://cloud.google.com/products/calculator" target="_blank" style="color: var(--google-blue); font-weight: 500; text-decoration: none;">Google Cloud Pricing Calculator</a>.
+2. Configure your resources and click on the <strong>Detailed View</strong> button.
+3. Print the page as a PDF (Ctrl+P or Cmd+P) and save it locally.
+4. Click the attachment icon (📎) below to upload your estimate PDF and initiate the discovery pipeline!</div>
+          </div>
+        </div>
+
+        <!-- Attachment and Input Bar -->
+        <div style="border-top: 1px solid var(--border-color); padding: 16px; display: flex; gap: 12px; background-color: white; align-items: center;">
+          <!-- Hidden File Input -->
+          <input accept=".pdf" id="file-input" onchange="handleFileUpload(event)" type="file" style="display: none;">
+
+          <!-- Attachment Button -->
+          <button class="btn btn--secondary" onclick="document.getElementById('file-input').click()" style="padding: 10px; border-radius: 50%; width: 42px; height: 42px; display: flex; align-items: center; justify-content: center;" title="Upload PDF Estimate">
+            📎
+          </button>
+
+          <!-- Chat Input -->
+          <input id="chat-input" type="text" placeholder="Type your message here..." style="flex-grow: 1; border: 1px solid var(--border-color); border-radius: 20px; padding: 10px 16px; font-size: 14px; outline: none;" onkeydown="if(event.key === 'Enter') sendMessage()">
+
+          <!-- Send Button -->
+          <button class="btn btn--primary" id="btn-send" onclick="sendMessage()" style="border-radius: 20px; padding: 10px 20px;">
+            Send
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Right Pane: Modular Code Explorer -->
+    <section class="panel">
+      <div class="tabs">
+        <button class="tab tab--active">Generated CFF Explorer (.tf)</button>
+      </div>
+      <div class="panel__body" style="padding: 16px;">
+        <div class="terminal" id="iac-view" style="background-color: #1e1e1e; display: flex;">
+          <div class="terminal__header" style="background-color: #252526; justify-content: space-between;">
+            <select id="iac-file-select" onchange="loadIacFile()" style="background-color: #3c3c3c; border: none; border-radius: 4px; color: #fff; font-size: 12px; padding: 4px 8px;">
+              <option value="">No files generated yet...</option>
+            </select>
+            <button class="btn btn--secondary" onclick="copyIacCode()" style="background-color: #3c3c3c; border: none; color: #fff; font-size: 11px; padding: 4px 8px;">📑 Copy Code</button>
+          </div>
+          <div class="terminal__content" id="iac-content" style="color: #d4d4d4; font-family: 'Consolas', 'Courier New', monospace; font-size: 13px;">
+Select a generated file from the dropdown above to inspect its CFF 100% compliant HCL declarative model.
+          </div>
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <script>
+    const userId = "web_user_" + Math.random().toString(36).substring(2, 9);
+    let sessionId = null;
+    let generatedFiles = {};
+
+    function updateStatus(text, type = 'active') {
+      document.getElementById('status-text').textContent = text;
+      const dot = document.getElementById('status-dot');
+      dot.className = 'status-dot';
+      if (type) dot.classList.add(`status-dot--${type}`);
+
+      const badge = document.getElementById('status-badge');
+      if (type === 'error') {
+        badge.style.backgroundColor = '#fce8e6';
+        badge.style.color = 'var(--google-red)';
+      } else if (type === 'active') {
+        badge.style.backgroundColor = '#e6f4ea';
+        badge.style.color = 'var(--google-green)';
+      } else {
+        badge.style.backgroundColor = '#e8f0fe';
+        badge.style.color = 'var(--google-blue)';
+      }
+    }
+
+    let sessionInitPromise = null;
+    let lastFilesSnapshot = '';
+
+    async function initSession() {
+      if (sessionInitPromise) return sessionInitPromise;
+      sessionInitPromise = (async () => {
+        try {
+          const response = await fetch(`/apps/app/users/${userId}/sessions`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({})
+          });
+          if (response.ok) {
+            const data = await response.json();
+            sessionId = data.id;
+            updateStatus('Session Active', 'active');
+          } else {
+            updateStatus('Connection Failed', 'error');
+          }
+        } catch (err) {
+          updateStatus('Offline', 'error');
+          console.error(err);
+        }
+      })();
+      return sessionInitPromise;
+    }
+
+    window.onload = () => {
+      initSession().then(() => refreshFiles());
+      setInterval(() => { if (sessionId) refreshFiles(); }, 4000);
+    };
+
+    function escapeHtml(raw) {
+      return String(raw)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    function sanitizeHtml(unsafeHtml) {
+      const parser = new DOMParser();
+      const doc = parser.parseFromString(unsafeHtml, 'text/html');
+      const blocked = doc.querySelectorAll('script,iframe,object,embed,style,link,meta,form,svg');
+      blocked.forEach((el) => el.remove());
+      doc.body.querySelectorAll('*').forEach((el) => {
+        Array.from(el.attributes).forEach((attr) => {
+          const name = attr.name.toLowerCase();
+          const val = attr.value.trim().toLowerCase();
+          if (name.startsWith('on') || ((name === 'href' || name === 'src') && !val.startsWith('/') && !val.startsWith('https://') && !val.startsWith('http://'))) {
+            el.removeAttribute(attr.name);
+          }
+        });
+      });
+      return doc.body.innerHTML;
+    }
+
+    function appendMessage(sender, text) {
+      const chatHistory = document.getElementById('chat-history');
+
+      const msgDiv = document.createElement('div');
+      msgDiv.className = `message message--${sender}`;
+
+      const avatar = document.createElement('div');
+      avatar.className = `message__avatar message__avatar--${sender}`;
+      avatar.textContent = sender === 'agent' ? 'A' : 'U';
+
+      const bubble = document.createElement('div');
+      bubble.className = 'message__bubble';
+      bubble.innerHTML = formatMarkdown(text);
+
+      msgDiv.appendChild(avatar);
+      msgDiv.appendChild(bubble);
+
+      chatHistory.appendChild(msgDiv);
+      chatHistory.scrollTop = chatHistory.scrollHeight;
+
+      return msgDiv;
+    }
+
+    function formatMarkdown(text) {
+      const escaped = escapeHtml(text);
+      const codeBlocks = [];
+      const withPlaceholders = escaped.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, (_m, _lang, code) => {
+        const idx = codeBlocks.length;
+        codeBlocks.push(`<pre><code>${code}</code></pre>`);
+        return `@@CODEBLOCK_${idx}@@`;
+      });
+
+      const lines = withPlaceholders.split('\n');
+      const out = [];
+      let inList = false;
+      let inTable = false;
+
+      const closeBlocks = () => {
+        if (inList) { out.push('</ul>'); inList = false; }
+        if (inTable) { out.push('</tbody></table>'); inTable = false; }
+      };
+
+      const inlineFmt = (s) => s
+        .replace(/`([^`]+)`/g, '<code>$1</code>')
+        .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+        .replace(/\*([^*]+)\*/g, '<em>$1</em>')
+        .replace(/\[([^\]]+)\]\((\/[a-zA-Z0-9_./?=&%-]+)\)/g, '<a href="$2">$1</a>');
+
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        const trimmed = line.trim();
+        if (trimmed.startsWith('|') && trimmed.endsWith('|')) {
+          const cells = trimmed.slice(1, -1).split('|').map((c) => c.trim());
+          if (cells.every((c) => /^:?-{2,}:?$/.test(c))) continue;
+          if (!inTable) {
+            if (inList) { out.push('</ul>'); inList = false; }
+            out.push('<table><thead><tr>' + cells.map((c) => `<th>${inlineFmt(c)}</th>`).join('') + '</tr></thead><tbody>');
+            inTable = true;
+          } else {
+            out.push('<tr>' + cells.map((c) => `<td>${inlineFmt(c)}</td>`).join('') + '</tr>');
+          }
+          continue;
+        }
+        if (trimmed.startsWith('- ') || /^\d+\.\s+/.test(trimmed)) {
+          if (inTable) { out.push('</tbody></table>'); inTable = false; }
+          if (!inList) { out.push('<ul>'); inList = true; }
+          const item = trimmed.replace(/^-\s+|^\d+\.\s+/, '');
+          out.push(`<li>${inlineFmt(item)}</li>`);
+          continue;
+        }
+        closeBlocks();
+        if (trimmed.startsWith('### ')) {
+          out.push(`<h4>${inlineFmt(trimmed.slice(4))}</h4>`);
+        } else if (trimmed.startsWith('## ')) {
+          out.push(`<h3>${inlineFmt(trimmed.slice(3))}</h3>`);
+        } else if (trimmed.startsWith('# ')) {
+          out.push(`<h2>${inlineFmt(trimmed.slice(2))}</h2>`);
+        } else if (trimmed === '') {
+          out.push('<br>');
+        } else {
+          out.push(`${inlineFmt(trimmed)}<br>`);
+        }
+      }
+      closeBlocks();
+      let html = out.join('');
+      codeBlocks.forEach((blk, idx) => {
+        html = html.replace(`@@CODEBLOCK_${idx}@@`, blk);
+      });
+      return sanitizeHtml(html);
+    }
+
+    async function sendMessage(textToSend = null) {
+      const input = document.getElementById('chat-input');
+      const text = textToSend || input.value.trim();
+      if (!text) return;
+
+      if (!textToSend) input.value = '';
+
+      // Append user message
+      appendMessage('user', text);
+
+      // Create agent message placeholder
+      const agentMsgDiv = appendMessage('agent', 'Thinking...');
+      const bubble = agentMsgDiv.querySelector('.message__bubble');
+
+      // Disable send button during streaming
+      const sendBtn = document.getElementById('btn-send');
+      sendBtn.disabled = true;
+
+      try {
+        const response = await fetch('/run_sse', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            app_name: 'app',
+            user_id: userId,
+            session_id: sessionId,
+            new_message: {
+              role: 'user',
+              parts: [{ text: text }]
+            },
+            streaming: true
+          })
+        });
+
+        if (!response.ok) throw new Error('Failed to communicate with ReAct agent swarm.');
+
+        bubble.textContent = ''; // Clear "Thinking..."
+
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder('utf-8');
+        let buffer = '';
+        let fullResponseText = '';
+
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+
+          const lines = buffer.split('\n');
+          buffer = lines.pop(); // Keep incomplete line
+
+          for (const line of lines) {
+            if (line.trim().startsWith('data: ')) {
+              try {
+                const eventJson = line.trim().substring(6);
+                const event = JSON.parse(eventJson);
+                const content = event.content;
+                if (content && content.parts) {
+                  let eventText = '';
+                  for (const part of content.parts) {
+                    if (part.thought) {
+                      continue;
+                    }
+                    if (part.text) {
+                      eventText += part.text;
+                    }
+                  }
+
+                  if (event.partial === false) {
+                    // Final aggregated event: overwrite to prevent duplicating accumulated deltas
+                    fullResponseText = eventText;
+                  } else {
+                    // Streaming delta chunk: append
+                    fullResponseText += eventText;
+                  }
+                }
+              } catch (e) {
+                // Ignore parsing errors of incomplete payloads
+              }
+            }
+          }
+          bubble.innerHTML = formatMarkdown(fullResponseText);
+        }
+
+        // Final refresh
+        refreshFiles();
+
+      } catch (err) {
+        bubble.textContent = `CRITICAL AGENT EXCEPTION: ${err.message}`;
+        bubble.style.color = 'var(--google-red)';
+      } finally {
+        sendBtn.disabled = false;
+      }
+    }
+
+    async function handleFileUpload(event) {
+      const file = event.target.files[0];
+      if (!file) return;
+
+      await initSession();
+      if (!sessionId) {
+        appendMessage('agent', 'Unable to initialize session before file upload.');
+        return;
+      }
+
+      appendMessage('user', `Uploaded estimate: ${file.name}`);
+      const agentMsgDiv = appendMessage('agent', `Uploading and parsing ${file.name}...`);
+      const bubble = agentMsgDiv.querySelector('.message__bubble');
+
+      const formData = new FormData();
+      formData.append('file', file);
+
+      try {
+        const response = await fetch(`/api/upload_pdf?session_id=${encodeURIComponent(sessionId)}`, {
+          method: 'POST',
+          body: formData
+        });
+
+        if (!response.ok) {
+          const err = await response.json();
+          throw new Error(err.detail || 'Failed to parse estimate file.');
+        }
+
+        const data = await response.json();
+        const sourceFile = data.sourceFile || file.name;
+
+        bubble.innerHTML = sanitizeHtml(
+          `Estimate successfully uploaded and parsed.<br><strong>File:</strong> <code>${escapeHtml(sourceFile)}</code><br><strong>Workloads discovered:</strong> ${Number(data.discoveredWorkloads.length)}<br><br>Initiating multi-agent context validation...`
+        );
+
+        sendMessage(`Please parse the uploaded estimate ${sourceFile}`);
+
+      } catch (err) {
+        bubble.textContent = `CRITICAL INGESTION ERROR: ${err.message}`;
+        bubble.style.color = 'var(--google-red)';
+      }
+    }
+
+    async function refreshFiles() {
+      if (!sessionId) return;
+      try {
+        const response = await fetch(`/api/files?session_id=${encodeURIComponent(sessionId)}`);
+        if (response.ok) {
+          const snapshot = await response.text();
+          if (snapshot !== lastFilesSnapshot) {
+            lastFilesSnapshot = snapshot;
+            generatedFiles = JSON.parse(snapshot);
+            populateIacExplorer();
+          }
+        }
+      } catch (err) {
+        console.error('Failed to retrieve generated CFF code:', err);
+      }
+    }
+
+    function populateIacExplorer() {
+      const select = document.getElementById('iac-file-select');
+      const currentSelected = select.value;
+      select.innerHTML = '';
+
+      const fileNames = Object.keys(generatedFiles);
+      if (fileNames.length === 0) {
+        select.innerHTML = '<option value="">No files generated yet...</option>';
+        loadIacFile();
+        return;
+      }
+
+      fileNames.forEach((name) => {
+        const opt = document.createElement('option');
+        opt.value = name;
+        opt.textContent = `iac/${name}`;
+        select.appendChild(opt);
+      });
+
+      if (fileNames.includes(currentSelected)) {
+        select.value = currentSelected;
+      } else {
+        select.value = fileNames[0];
+      }
+      loadIacFile();
+    }
+
+    function loadIacFile() {
+      const select = document.getElementById('iac-file-select');
+      const content = document.getElementById('iac-content');
+      const selectedName = select.value;
+
+      if (!selectedName || !generatedFiles[selectedName]) {
+        content.textContent = 'No declarative code available to render.';
+        return;
+      }
+
+      content.textContent = generatedFiles[selectedName];
+    }
+
+    function copyIacCode() {
+      const content = document.getElementById('iac-content').textContent;
+      navigator.clipboard.writeText(content).then(() => {
+        alert('CFF declarative HCL code copied to clipboard!');
+      });
+    }
+
+    // Intercept clicks on Finalize and Download ZIP link to scope by sessionId
+    document.addEventListener('click', async (e) => {
+      const href = e.target.getAttribute('href');
+      if (e.target.tagName === 'A' && href && href.includes('/api/download_zip')) {
+        e.preventDefault();
+        if (!sessionId) return;
+
+        window.location.href = `/api/download_zip?session_id=${encodeURIComponent(sessionId)}`;
+
+        setTimeout(async () => {
+          try {
+            const res = await fetch(`/api/cleanup?session_id=${encodeURIComponent(sessionId)}`, { method: 'POST' });
+            if (res.ok) {
+              appendMessage('agent', 'Session finalized. Generated Terraform configurations have been cleared from this session workspace.');
+              lastFilesSnapshot = '';
+              generatedFiles = {};
+              populateIacExplorer();
+            }
+          } catch (err) {
+            console.error('Failed to clear workspace:', err);
+          }
+        }, 1500);
+      }
+    });
+  </script>
+
+</body>
+</html>
