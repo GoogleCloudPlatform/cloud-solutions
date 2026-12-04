@@ -155,8 +155,8 @@ resource "google_container_cluster" "testbed" {
   # cluster without a separate apply that turns deletion protection off.
   deletion_protection = false
 
-  # GKE Dataplane V2 enforces Kubernetes NetworkPolicy objects without extra
-  # cost. GKE can set the datapath provider only when it creates the cluster.
+  # GKE Dataplane V2 enforces Kubernetes NetworkPolicy objects. GKE can set
+  # the datapath provider only when it creates the cluster.
   datapath_provider = "ADVANCED_DATAPATH"
 
   # Shielded GKE nodes and disabled legacy ABAC are the provider defaults.

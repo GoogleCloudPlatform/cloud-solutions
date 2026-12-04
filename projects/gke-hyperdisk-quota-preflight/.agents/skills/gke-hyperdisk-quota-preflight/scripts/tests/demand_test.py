@@ -143,12 +143,85 @@ class ComputeClassDemandTest(unittest.TestCase):
         self.assertEqual(assumptions, [])
 
     def test_unspecified_rung_discloses_assumption(self) -> None:
-        line, assumptions = self.demand([{"nodepools": ["pool-a"]}], 2)
-        self.assertGreater(line.demand.capacity_gb, 0)
-        self.assertEqual(len(assumptions), 1)
-        self.assertEqual(assumptions[0].severity, Severity.INFO)
-        self.assertEqual(assumptions[0].scope, "ComputeClass cc rung 1")
-        self.assertIn(f"{HDB} boot disk", assumptions[0].message)
+        line, assumptions = self.demand([{"gpu": {"type": "nvidia-l4"}}], 2)
+        self.assertEqual(line.demand.capacity_gb, 200)
+        self.assertEqual(
+            assumptions,
+            [
+                Assumption(
+                    Severity.INFO,
+                    "ComputeClass cc rung 1",
+                    "The rung sets no machineFamily or machineType. Assumed "
+                    f"a 100 GB {HDB} boot disk for worst-case sizing.",
+                )
+            ],
+        )
+
+    def test_node_pool_rung_warns_about_unknown_boot_disks(self) -> None:
+        line, assumptions = self.demand(
+            [{"nodepools": ["pool-a", "pool-b"]}], 2
+        )
+        # The rung still counts the default 100 GB boot disk per node.
+        self.assertEqual(line.demand.capacity_gb, 200)
+        self.assertEqual(
+            assumptions,
+            [
+                Assumption(
+                    Severity.WARN,
+                    "ComputeClass cc rung 1",
+                    "The rung selects existing node pools pool-a, pool-b, "
+                    "whose boot disks are not in the manifests. Assumed a "
+                    f"100 GB {HDB} boot disk. Compare it with the boot disks "
+                    "of those node pools.",
+                )
+            ],
+        )
+
+    def test_provisioned_boot_disk_performance_replaces_defaults(
+        self,
+    ) -> None:
+        tuned = rung("n4", HDB, 200)
+        tuned["storage"]["bootDiskProvisionedIops"] = 10000
+        tuned["storage"]["bootDiskProvisionedThroughput"] = 500
+        line, assumptions = self.demand([tuned, rung("c4", HDB, 200)], 3)
+        # The tuned rung counts 10,000 - 3,000 = 7,000 IOPS and 500 - 140
+        # = 360 MiB/s per node, more than the 1,200 IOPS and 300 MiB/s of
+        # the untuned 200 GB rung.
+        self.assertEqual(
+            line.demand,
+            DiskDemand(
+                capacity_gb=600,
+                iops=21000,
+                throughput_mibps=1080,
+                provisioned_gib=600,
+                provisioned_iops=30000,
+                provisioned_throughput_mibps=1500,
+            ),
+        )
+        self.assertEqual(assumptions, [])
+
+    def test_storage_pool_rung_discloses_assumption(self) -> None:
+        pooled = rung("n4", HDB, 100)
+        pooled["storage"]["bootDiskStoragePools"] = [
+            {"name": "boot-pool", "zone": "us-central1-a"}
+        ]
+        line, assumptions = self.demand([pooled], 2)
+        # Pool boot disks still count against the Hyperdisk Balanced
+        # quotas as the worst case.
+        self.assertEqual(line.demand.capacity_gb, 200)
+        self.assertEqual(
+            assumptions,
+            [
+                Assumption(
+                    Severity.WARN,
+                    "ComputeClass cc rung 1",
+                    "Counted the 100 GB boot disks in Hyperdisk Storage "
+                    "Pools against the Hyperdisk Balanced quotas as the worst "
+                    "case. The CLI does not evaluate Hyperdisk Storage Pool "
+                    "quotas.",
+                )
+            ],
+        )
 
     def test_missing_compute_class_raises(self) -> None:
         cluster = parse(plan_dict([("cc", 1)])).clusters[0]
@@ -170,6 +243,30 @@ class WorkloadDemandTest(unittest.TestCase):
         cluster = parse(plan_dict(stateful_sets=[entry])).clusters[0]
         return workload_demand(
             cluster, cluster.workloads[0], build_inventory(objects)
+        )
+
+    def test_storage_pool_volumes_disclose_assumption(self) -> None:
+        pooled = storage_class(
+            "fast", type=HDB, storage_pools="projects/p/zones/z/storagePools/s"
+        )
+        lines, assumptions = self.demand(
+            [pooled, database()],
+            {"name": "db", "namespace": "default", "targetReplicas": 3},
+        )
+        # Pool volumes still count against the Hyperdisk Balanced quotas.
+        self.assertEqual(lines[0].demand.capacity_gb, 300)
+        self.assertEqual(
+            assumptions,
+            [
+                Assumption(
+                    Severity.WARN,
+                    "StatefulSet default/db claim data",
+                    "Counted the 100 GiB volumes of StorageClass fast in "
+                    "Hyperdisk Storage Pools against the Hyperdisk Balanced "
+                    "quotas as the worst case. The CLI does not evaluate "
+                    "Hyperdisk Storage Pool quotas.",
+                )
+            ],
         )
 
     def test_target_replicas_override_manifest_replicas(self) -> None:

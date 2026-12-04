@@ -105,9 +105,35 @@ class StorageClassParsingTest(unittest.TestCase):
         self.assertEqual(unknown.demand_disk_type, HDB)
         self.assertEqual(notes[0].severity, Severity.WARN)
         empty = build_inventory([])
+        # Without an exported default, the claim sizes Hyperdisk Balanced
+        # as the worst case, because a cluster can mark a Hyperdisk default.
         gke_default, notes = self.resolve(empty, None)
-        self.assertEqual(gke_default.name, "standard-rwo")
-        self.assertEqual(len(notes), 2)
+        self.assertEqual(
+            (gke_default.name, gke_default.demand_disk_type), ("default", HDB)
+        )
+        self.assertEqual(
+            notes,
+            [
+                Assumption(
+                    Severity.WARN,
+                    "scope",
+                    f"No default StorageClass in the manifests. Assumed {HDB} "
+                    "volumes for worst-case sizing. Export the StorageClasses "
+                    "of the cluster to size its actual default.",
+                )
+            ],
+        )
+        # GKE does not document dynamic-rwo as a built-in StorageClass, so it
+        # takes the unknown StorageClass path.
+        dynamic, notes = self.resolve(empty, "dynamic-rwo")
+        self.assertEqual(dynamic.demand_disk_type, HDB)
+        self.assertEqual(notes[0].severity, Severity.WARN)
+
+    def test_storage_pools_parameter(self) -> None:
+        pooled = storage_class("pooled", type=HDB, storage_pools="pool-a")
+        inventory = build_inventory([pooled, storage_class("plain", type=HDB)])
+        self.assertTrue(inventory.storage_classes["pooled"].uses_storage_pools)
+        self.assertFalse(inventory.storage_classes["plain"].uses_storage_pools)
 
 
 class OtherDriverParametersTest(unittest.TestCase):

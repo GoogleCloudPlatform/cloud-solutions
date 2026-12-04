@@ -134,7 +134,7 @@ class ScenarioTest(unittest.TestCase):
         self.assertIn(("HDB-CAPACITY-CEILING", "FAIL"), self.rule_ids(report))
         (request,) = report["quotaRequests"]
         self.assertEqual(request["preferredValue"], 101376)
-        self.assertEqual(request["contactEmail"], "platform-team@example.com")
+        self.assertEqual(request["contactEmail"], "quota-owner@example.com")
 
     def test_fail_multi_project_breach(self) -> None:
         exit_code, report = self.run_scenario("fail-multi-project-breach.yaml")

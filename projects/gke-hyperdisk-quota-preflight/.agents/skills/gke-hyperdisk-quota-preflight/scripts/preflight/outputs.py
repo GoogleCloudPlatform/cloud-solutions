@@ -133,7 +133,7 @@ def csv_cell(value: object) -> object:
         would evaluate as a formula get a leading apostrophe.
     """
     # Quota limits and usage are floats. Write them as plain numbers so
-    # that bulk upload tools do not receive 81920.0 or exponent notation.
+    # that spreadsheets and reviewers do not see 81920.0 or exponent notation.
     if isinstance(value, float):
         return plain_number(value)
     # The plan parser already restricts every text field, so this guard only

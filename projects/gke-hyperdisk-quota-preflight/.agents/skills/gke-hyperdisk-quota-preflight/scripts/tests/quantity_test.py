@@ -47,8 +47,26 @@ class QuantityParsingTest(unittest.TestCase):
             with self.subTest(quantity=quantity):
                 self.assertEqual(quantity_to_gib(quantity, "test"), expected)
 
+    def test_kubernetes_number_forms(self) -> None:
+        # Kubernetes accepts a plus sign and the 5., .5, and 5.5 forms.
+        cases = {"+5Gi": 5, ".5Gi": 1, "5.Gi": 5, "1.5Gi": 2, "+1e10": 10}
+        for quantity, expected in cases.items():
+            with self.subTest(quantity=quantity):
+                self.assertEqual(quantity_to_gib(quantity, "test"), expected)
+
     def test_invalid_quantities_raise(self) -> None:
-        for quantity in ("ten", "0Gi", "5Xi", "-1Gi", "1e-3", "1e", "1e1000"):
+        for quantity in (
+            "ten",
+            "0Gi",
+            "5Xi",
+            "-1Gi",
+            "1e-3",
+            "1e",
+            "1e1000",
+            ".Gi",
+            "++5Gi",
+            "5.5.5Gi",
+        ):
             with (
                 self.subTest(quantity=quantity),
                 self.assertRaises(PreflightError),
@@ -61,29 +79,47 @@ class QuantityParsingTest(unittest.TestCase):
             "test must be at most 9,223,372,036,854,775,807.",
         )
 
-    def test_throughput_and_iops_parameters(self) -> None:
+    def test_throughput_parameters(self) -> None:
         self.assertEqual(parse_throughput_mibps("200Mi", "t"), 200)
-        self.assertEqual(parse_throughput_mibps("300", "t"), 300)
         self.assertEqual(parse_throughput_mibps("1Gi", "t"), 1024)
+        # The driver rounds up to whole MiB/s: 250M bytes is 238.4 MiB.
+        self.assertEqual(parse_throughput_mibps("250M", "t"), 239)
+        self.assertEqual(parse_throughput_mibps("+188Mi", "t"), 188)
         self.assertIsNone(parse_throughput_mibps(None, "t"))
         self.assertIsNone(parse_throughput_mibps("", "t"))
-        self.assertEqual(parse_iops("3600", "t"), 3600)
+        # The driver reads quantities without a suffix as bytes per second.
+        for value in ("300", "+300", "2.5e8", "300."):
+            with (
+                self.subTest(value=value),
+                self.assertRaises(PreflightError) as caught,
+            ):
+                parse_throughput_mibps(value, "t")
+            self.assertEqual(
+                str(caught.exception),
+                "t has no unit. The PD CSI driver reads a plain number as "
+                "bytes per second, so use a Mi suffix, such as 250Mi.",
+            )
+        # Superscript two is a Unicode digit that the pattern rejects.
+        with self.assertRaises(PreflightError):
+            parse_throughput_mibps("\u00b2Mi", "t")
+
+    def test_iops_parameters(self) -> None:
+        cases = {"3600": 3600, "3k": 3000, "3.5k": 3500, "1e4": 10000}
+        for value, expected in cases.items():
+            with self.subTest(value=value):
+                self.assertEqual(parse_iops(value, "t"), expected)
         self.assertIsNone(parse_iops(None, "t"))
-        # Superscript two is a Unicode digit that int() rejects.
-        for value in ("3.5k", "\u00b2", "1\u00b2"):
+        for value in ("1500m", "3.5", "\u00b2", "1\u00b2", "ten"):
             with (
                 self.subTest(value=value),
                 self.assertRaises(PreflightError),
             ):
                 parse_iops(value, "t")
-        # Only storage sizes accept an exponent, because a plain throughput
-        # number means MiB/s.
-        for value in ("\u00b2", "3e2"):
-            with (
-                self.subTest(value=value),
-                self.assertRaises(PreflightError),
-            ):
-                parse_throughput_mibps(value, "t")
+        with self.assertRaises(PreflightError) as caught:
+            parse_iops("3.5", "t")
+        self.assertEqual(
+            str(caught.exception), "t must be a whole number of IOPS."
+        )
 
 
 if __name__ == "__main__":

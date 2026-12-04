@@ -29,11 +29,11 @@
 #     usage with the safety headroom is 108,000 GB.
 #   example-project, us-central1: 10 nodes = 1,000 GB. The region already
 #     uses 4,096 GB, so the projected usage with the safety headroom is
-#     4,096 + 1,200 = 5,296 GB, which fits under the ceiling.
+#     4,096 + 1,200 = 5,296 GB, which fits under the limit.
 scaleOutPlan:
   name: fail-multi-project-breach
   headroomPercent: 20
-  contactEmail: platform-team@example.com
+  contactEmail: quota-owner@example.com
   clusters:
     - name: retail-east
       projectId: retail-east-project

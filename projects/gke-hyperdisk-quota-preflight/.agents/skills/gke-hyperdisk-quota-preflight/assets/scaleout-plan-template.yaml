@@ -29,7 +29,7 @@ scaleOutPlan:
   # cloudquotas.quotas.update permission on every project in the plan, not an
   # unprivileged mailing alias. Otherwise, Cloud Quotas denies any request that
   # needs follow-up information.
-  contactEmail: platform-team@example.com
+  contactEmail: quota-owner@example.com
   # Defaults for clusters that do not set their own project and region. The
   # --project-id and --region flags override every cluster.
   projectId: example-project

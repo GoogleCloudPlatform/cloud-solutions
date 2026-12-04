@@ -344,7 +344,7 @@ def parse_plan(
     if contact_email and not EMAIL_PATTERN.fullmatch(contact_email):
         raise PreflightError(
             "Invalid contact email. Use an address that starts with a letter "
-            "or digit, such as platform-team@example.com."
+            "or digit, such as quota-owner@example.com."
         )
     clusters = as_list(raw.get("clusters"), "scaleOutPlan.clusters")
     if not clusters:

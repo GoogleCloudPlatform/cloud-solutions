@@ -162,9 +162,7 @@ def run_gcloud_json(args: Sequence[str]) -> Any:
         ) from error
 
 
-def parse_quota_limit(
-    quota_id: str, index: int, item: Any
-) -> QuotaLimit | None:
+def parse_quota_limit(quota_id: str, index: int, item: Any) -> QuotaLimit:
     """Parses one dimensionsInfos entry of a Cloud Quotas QuotaInfo.
 
     Args:
@@ -173,16 +171,25 @@ def parse_quota_limit(
         item: dimensionsInfos entry.
 
     Returns:
-        The limit, or None when the entry has no value.
+        The limit. An entry without a value has a limit of 0.
 
     Raises:
         PreflightError: If the entry is malformed.
     """
     context = f"{quota_id} dimensionsInfos[{index}]"
     entry = as_mapping(item, context)
+    dimensions = as_mapping(entry.get("dimensions"), f"{context} dimensions")
     value = as_mapping(entry.get("details"), f"{context} details").get("value")
+    # The JSON form of the API omits int64 fields that hold the default 0,
+    # and Cloud Quotas reports an unlimited quota as -1. Read a missing value
+    # as 0 so that a zero override never falls back to a larger default.
     if value is None:
-        return None
+        LOGGER.warning(
+            "Cloud Quotas reported no value for %s %s. Assumed a limit of 0.",
+            quota_id,
+            dict(dimensions) or "default",
+        )
+        value = "0"
     try:
         # Cloud Quotas returns int64 values as strings.
         limit = float(value)
@@ -190,7 +197,6 @@ def parse_quota_limit(
         raise PreflightError(
             f"Invalid quota value: {excerpt(value)}"
         ) from error
-    dimensions = as_mapping(entry.get("dimensions"), f"{context} dimensions")
     locations = as_list(
         entry.get("applicableLocations"), f"{context} applicableLocations"
     )
@@ -223,11 +229,16 @@ def index_quota_limits(infos: Any) -> dict[str, list[QuotaLimit]]:
         entries = as_list(
             info.get("dimensionsInfos"), f"{quota_id} dimensionsInfos"
         )
-        limits = (
+        index[quota_id] = [
             parse_quota_limit(quota_id, entry_index, entry)
             for entry_index, entry in enumerate(entries)
+        ]
+    # A renamed quota ID would otherwise only surface as unreported limits.
+    if not index:
+        LOGGER.warning(
+            "Cloud Quotas returned none of the quota IDs %s.",
+            ", ".join(sorted(HDB_QUOTA_IDS)),
         )
-        index[quota_id] = [limit for limit in limits if limit is not None]
     return index
 
 
@@ -399,6 +410,7 @@ def hyperdisk_usage(
     """
     total = DiskDemand()
     zones: dict[str, DiskDemand] = {}
+    pooled = 0
     for item in disks:
         disk = as_mapping(item, "disks list entry")
         disk_type = basename(disk.get("type"))
@@ -414,6 +426,8 @@ def hyperdisk_usage(
         )
         if disk_region != region:
             continue
+        if disk.get("storagePool"):
+            pooled += 1
         # The volume demand applies the High Availability capacity multiplier
         # and counts only performance above the free per-volume baseline, as
         # the quota does. Missing performance fields use the defaults.
@@ -437,6 +451,16 @@ def hyperdisk_usage(
         )
         for disk_zone in disk_zones:
             zones[disk_zone] = zones.get(disk_zone, DiskDemand()) + usage
+    # Storage pools have their own quotas, and volumes in Advanced
+    # performance pools include no baseline performance, so flag the
+    # standalone-disk estimate.
+    if pooled:
+        LOGGER.warning(
+            "Counted %d Hyperdisk Balanced disks in storage pools in %s as "
+            "standalone disks. Confirm the usage in the Google Cloud console.",
+            pooled,
+            region,
+        )
     return total, zones
 
 

@@ -20,7 +20,7 @@ import decimal
 import math
 from collections.abc import Iterable
 
-from preflight.models import HDB_CAPACITY_MULTIPLIERS, DiskDemand
+from preflight.models import HDB_CAPACITY_MULTIPLIERS, HDB_HA, DiskDemand
 
 HDB_MIN_SIZE_GB = 4
 HDB_SMALL_VOLUME_GB = 6
@@ -32,14 +32,19 @@ HDB_THROUGHPUT_PER_GB = decimal.Decimal("1.5")
 HDB_BASELINE_IOPS = 3000
 HDB_BASELINE_THROUGHPUT_MIBPS = 140
 HDB_MAX_IOPS = 160000
+# Hyperdisk Balanced High Availability volumes support at most 100,000
+# IOPS, so their default IOPS stop at this cap instead of HDB_MAX_IOPS.
+HDB_HA_MAX_IOPS = 100000
 HDB_MAX_THROUGHPUT_MIBPS = 2400
 
 
-def default_hdb_iops(size_gb: int) -> int:
+def default_hdb_iops(size_gb: int, disk_type: str = "") -> int:
     """Returns the IOPS that Compute Engine provisions by default.
 
     Args:
         size_gb: Volume size in GiB.
+        disk_type: Compute Engine disk type of the volume, which selects
+            the IOPS cap.
 
     Returns:
         The default provisioned IOPS.
@@ -48,7 +53,8 @@ def default_hdb_iops(size_gb: int) -> int:
     # formula, which matches the Compute Engine default.
     if size_gb <= HDB_SMALL_VOLUME_GB:
         return HDB_SMALL_VOLUME_IOPS_PER_GB * size_gb
-    return min(HDB_MAX_IOPS, HDB_IOPS_PER_GB * size_gb + HDB_BASELINE_IOPS)
+    max_iops = HDB_HA_MAX_IOPS if disk_type == HDB_HA else HDB_MAX_IOPS
+    return min(max_iops, HDB_IOPS_PER_GB * size_gb + HDB_BASELINE_IOPS)
 
 
 def default_hdb_throughput(size_gb: int) -> int:
@@ -94,7 +100,9 @@ def hyperdisk_volume_demand(
     # Smaller requests still consume the 4 GiB Hyperdisk Balanced
     # minimum.
     size = max(size_gb, HDB_MIN_SIZE_GB)
-    provisioned_iops = default_hdb_iops(size) if iops is None else iops
+    provisioned_iops = (
+        default_hdb_iops(size, disk_type) if iops is None else iops
+    )
     provisioned_throughput = (
         default_hdb_throughput(size)
         if throughput_mibps is None

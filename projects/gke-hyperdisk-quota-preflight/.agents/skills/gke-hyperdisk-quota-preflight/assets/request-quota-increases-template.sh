@@ -27,18 +27,23 @@
 #
 # Usage: ./request_quota_increases.sh [--dry-run | --validate-only]
 #
-# The script runs `gcloud quotas preferences update --allow-missing` with a
-# deterministic preference ID for each request, so the first run creates each
-# quota preference and later runs update it to the newly calculated value.
+# The script runs `gcloud quotas preferences update --allow-missing` for each
+# request. Cloud Quotas keeps one quota preference for each quota ID and set of
+# dimensions, so before it validates or submits, the script looks up an
+# existing preference for the quota and region and updates it. Without one, it
+# uses a deterministic preference ID, so the first run creates the preference
+# and later runs update it to the newly calculated value.
 # --dry-run prints the commands without calling Google Cloud. --validate-only
-# asks the Cloud Quotas API to validate each request without submitting it.
+# asks the Cloud Quotas API to validate each request without submitting it. A
+# valid request can still be partially approved or denied.
 #
 # Environment variables:
-#   QIR_CONTACT_EMAIL: Contact email that overrides the plan value. Google
-#     Cloud uses it for follow-up questions about the requests. Use the address
-#     of a Google account with the cloudquotas.quotas.update permission on
-#     every project in the plan, not an unprivileged mailing alias. Otherwise,
-#     Cloud Quotas denies any request that needs follow-up information.
+#   QIR_CONTACT_EMAIL: Contact email that overrides the plan value. The Cloud
+#     Quotas API requires a contact email for quota increases and uses it for
+#     follow-up questions. Use the address of a Google account with the
+#     cloudquotas.quotas.update permission on every project in the plan, not an
+#     unprivileged mailing alias. Otherwise, Cloud Quotas denies any request
+#     that needs follow-up information.
 
 set -o errexit
 set -o nounset
@@ -77,6 +82,7 @@ print_requests() {
     printf '%s. project=%s region=%s quota_id=%s preferred_value=%s\n' \
       "$((index + 1))" "${PROJECTS[index]}" "${REGIONS[index]}" \
       "${QUOTA_IDS[index]}" "${PREFERRED_VALUES[index]}"
+    printf '   preference_id=%s\n' "${PREFERENCE_IDS[index]}"
     printf '   justification=%s\n' "${JUSTIFICATIONS[index]}"
   done
 }
@@ -97,8 +103,8 @@ submit_request() {
     --allow-missing
     --justification="${JUSTIFICATIONS[index]}"
   )
-  # Cloud Quotas denies a request that needs follow-up information when the
-  # contact account lacks cloudquotas.quotas.update on the project.
+  # require_contact_email stops validation and submission without an email,
+  # so only a dry run can reach this point with an empty address.
   if [[ -n "${CONTACT_EMAIL}" ]]; then
     request_command+=(--email="${CONTACT_EMAIL}")
   fi
@@ -122,17 +128,44 @@ require_gcloud() {
   fi
 }
 
-confirm_submission() {
-  require_gcloud
+require_contact_email() {
+  # The Cloud Quotas API requires a contact email for quota increases.
   if [[ -z "${CONTACT_EMAIL}" ]]; then
-    echo "Warning: no contact email. Google Cloud can deny requests that need follow-up information." >&2
-  else
-    echo "Note: ${CONTACT_EMAIL} must be a Google account with cloudquotas.quotas.update on every project, not an unprivileged mailing alias. Otherwise, Cloud Quotas denies requests that need follow-up information." >&2
+    echo "Refusing: no contact email. Set contactEmail in the plan or QIR_CONTACT_EMAIL. The script submitted no quota preferences." >&2
+    exit 1
   fi
+  echo "Note: ${CONTACT_EMAIL} must be a Google account with cloudquotas.quotas.update on every project, not an unprivileged mailing alias. Otherwise, Cloud Quotas denies requests that need follow-up information." >&2
+}
+
+require_terminal() {
   if [[ ! -t 0 ]]; then
     echo "Refusing: standard input is not a terminal. Run the script in an interactive terminal. The script submitted no quota preferences." >&2
     exit 1
   fi
+}
+
+resolve_preference_id() {
+  local index="$1"
+  local filter existing
+  # The Cloud Quotas API rejects unquoted values that contain periods, such
+  # as the service name, so quote every value.
+  filter="service=\"compute.googleapis.com\" AND quotaId=\"${QUOTA_IDS[index]}\" AND dimensions.region=\"${REGIONS[index]}\""
+  # The lookup only reads preferences. If it fails, for example without
+  # list permission, keep the deterministic ID and let the update report any
+  # conflict instead of stopping before validation.
+  if ! existing="$(gcloud quotas preferences list \
+    --project="${PROJECTS[index]}" --filter="${filter}" \
+    --format='value(name.basename())' --limit=1 2>/dev/null)"; then
+    echo "Warning: cannot list the quota preferences of ${PROJECTS[index]}. Using preference ID ${PREFERENCE_IDS[index]}." >&2
+    return 0
+  fi
+  if [[ -n "${existing}" && "${existing}" != "${PREFERENCE_IDS[index]}" ]]; then
+    echo "Updating existing preference ${existing} for ${QUOTA_IDS[index]} in ${PROJECTS[index]}/${REGIONS[index]}." >&2
+    PREFERENCE_IDS[index]="${existing}"
+  fi
+}
+
+confirm_submission() {
   local answer
   if ! read -r -p "Type 'submit' to create or update ${#PROJECTS[@]} quota preference(s): " answer; then
     echo "Aborted: no input. The script submitted no quota preferences." >&2
@@ -167,13 +200,28 @@ main() {
     exit 0
   fi
 
+  # A dry run calls nothing in Google Cloud. Validation and submission need
+  # gcloud, a contact email, and the IDs of existing preferences, and only a
+  # real submission needs a terminal for the typed confirmation.
+  if [[ "${DRY_RUN}" == "true" ]]; then
+    if [[ -z "${CONTACT_EMAIL}" ]]; then
+      echo "Warning: no contact email. Validation and submission require one." >&2
+    fi
+  else
+    if [[ "${VALIDATE_ONLY}" != "true" ]]; then
+      require_terminal
+    fi
+    require_gcloud
+    require_contact_email
+    local request
+    for request in "${!PROJECTS[@]}"; do
+      resolve_preference_id "${request}"
+    done
+  fi
+
   echo "Quota increase requests:"
   print_requests
-  # Validation changes nothing in Google Cloud, so only a real submission
-  # needs the typed confirmation.
-  if [[ "${VALIDATE_ONLY}" == "true" ]]; then
-    require_gcloud
-  elif [[ "${DRY_RUN}" != "true" ]]; then
+  if [[ "${DRY_RUN}" != "true" && "${VALIDATE_ONLY}" != "true" ]]; then
     confirm_submission
   fi
 
@@ -198,7 +246,7 @@ main() {
   if [[ "${DRY_RUN}" == "true" ]]; then
     echo "Dry run: the script submitted no quota preferences."
   elif [[ "${VALIDATE_ONLY}" == "true" ]]; then
-    echo "Validation passed: the script submitted no quota preferences."
+    echo "Validation passed: the script submitted no quota preferences. Google Cloud can still partially approve or deny valid requests."
   else
     echo "Processed ${#PROJECTS[@]} quota preference request(s)."
   fi

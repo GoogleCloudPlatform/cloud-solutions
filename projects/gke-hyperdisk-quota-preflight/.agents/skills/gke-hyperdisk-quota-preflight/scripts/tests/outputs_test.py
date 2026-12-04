@@ -73,12 +73,16 @@ class OutputRenderingTest(unittest.TestCase):
         self.temp_dir.cleanup()
 
     def render(
-        self, nodes: int, plan_name: str = "test-plan", limit: float = 1000.0
+        self,
+        nodes: int,
+        plan_name: str = "test-plan",
+        limit: float = 1000.0,
+        contact_email: str = "team@example.com",
     ) -> dict[str, pathlib.Path]:
         """Runs the validators for n4 nodes and writes every output artifact."""
         context = make_context(
             [compute_class("cc", rung("n4", HDB, 100))],
-            plan_dict([("cc", nodes)], contactEmail="team@example.com"),
+            plan_dict([("cc", nodes)], contactEmail=contact_email),
             [region_document(("HDB_TOTAL_GB", limit, 0.0))],
         )
         # The parser rejects hostile plan names. Set the name after parsing so
@@ -394,14 +398,22 @@ class OutputRenderingTest(unittest.TestCase):
         )
 
     def fake_gcloud_env(
-        self, exit_code: int = 0
+        self, exit_code: int = 0, existing_preference: str = ""
     ) -> tuple[dict[str, str], pathlib.Path]:
-        """Returns an environment with a gcloud stub and its call log."""
+        """Returns an environment with a gcloud stub and its call log.
+
+        The stub prints existing_preference for quotas preferences list, which
+        simulates a preference that already exists under another ID.
+        """
         fake_bin = pathlib.Path(self.temp_dir.name) / "bin"
         fake_bin.mkdir(exist_ok=True)
         calls = fake_bin / "calls.log"
         (fake_bin / "gcloud").write_text(
-            f'#!/bin/sh\necho "$*" >> "{calls}"\nexit {exit_code}\n',
+            f'#!/bin/sh\necho "$*" >> "{calls}"\n'
+            'if [ "$3" = "list" ]; then\n'
+            f"  printf '%s' '{existing_preference}'\n"
+            "fi\n"
+            f"exit {exit_code}\n",
             encoding="utf-8",
         )
         (fake_bin / "gcloud").chmod(0o755)
@@ -423,16 +435,13 @@ class OutputRenderingTest(unittest.TestCase):
                     env=env,
                 )
                 self.assertEqual(result.returncode, 1)
-                # Before any submission, the script reminds the operator that
-                # the contact account needs quota update permission.
-                self.assertIn(
-                    "Note: team@example.com must be a Google account with "
-                    "cloudquotas.quotas.update on every project",
+                # The terminal check runs before any gcloud call, including
+                # the read-only preference lookup.
+                self.assertEqual(
                     result.stderr,
-                )
-                self.assertIn("standard input is not a terminal", result.stderr)
-                self.assertIn(
-                    "The script submitted no quota preferences", result.stderr
+                    "Refusing: standard input is not a terminal. Run the "
+                    "script in an interactive terminal. The script submitted "
+                    "no quota preferences.\n",
                 )
                 self.assertFalse(calls.exists())
 
@@ -459,12 +468,29 @@ class OutputRenderingTest(unittest.TestCase):
                     os.close(secondary)
                     os.close(primary)
                 self.assertEqual(result.returncode, returncode, result.stderr)
-                self.assertEqual(calls.exists(), returncode == 0)
+                # Before the confirmation, the script reminds the operator
+                # that the contact account needs quota update permission.
+                self.assertIn(
+                    "Note: team@example.com must be a Google account with "
+                    "cloudquotas.quotas.update on every project",
+                    result.stderr,
+                )
         self.assertEqual(
             result.stdout.splitlines()[-1],
             "Processed 1 quota preference request(s).",
         )
-        submitted = calls.read_text()
+        lookup, rejected_lookup, submitted = calls.read_text().splitlines()
+        # Both runs look up existing preferences, and only the confirmed run
+        # submits.
+        self.assertEqual(lookup, rejected_lookup)
+        self.assertEqual(
+            lookup,
+            "quotas preferences list --project=example-project "
+            '--filter=service="compute.googleapis.com" AND '
+            'quotaId="HDB-TOTAL-GB-per-project-region" AND '
+            'dimensions.region="us-central1" '
+            "--format=value(name.basename()) --limit=1",
+        )
         self.assertIn(
             "quotas preferences update hd-preflight-hdb-total-gb-us-central1 ",
             submitted,
@@ -488,11 +514,76 @@ class OutputRenderingTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(
             result.stdout.splitlines()[-1],
-            "Validation passed: the script submitted no quota preferences.",
+            "Validation passed: the script submitted no quota preferences. "
+            "Google Cloud can still partially approve or deny valid requests.",
         )
-        validated = calls.read_text()
+        lookup, validated = calls.read_text().splitlines()
+        self.assertTrue(lookup.startswith("quotas preferences list "))
         self.assertIn(" --allow-missing ", validated)
-        self.assertTrue(validated.rstrip().endswith("--validate-only"))
+        self.assertTrue(validated.endswith("--validate-only"))
+
+    @unittest.skipUnless(shutil.which("bash"), "bash is not installed")
+    def test_script_updates_an_existing_preference(self) -> None:
+        script = self.render(nodes=10)[QIR_SCRIPT_NAME]
+        env, calls = self.fake_gcloud_env(existing_preference="console-pref")
+        result = subprocess.run(
+            ["bash", str(script), "--validate-only"],
+            check=False,
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            env=env,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(
+            "Updating existing preference console-pref for "
+            "HDB-TOTAL-GB-per-project-region in example-project/us-central1.",
+            result.stderr,
+        )
+        self.assertIn("   preference_id=console-pref\n", result.stdout)
+        _, validated = calls.read_text().splitlines()
+        self.assertTrue(
+            validated.startswith("quotas preferences update console-pref ")
+        )
+
+    @unittest.skipUnless(shutil.which("bash"), "bash is not installed")
+    def test_script_requires_a_contact_email(self) -> None:
+        script = self.render(nodes=10, contact_email="")[QIR_SCRIPT_NAME]
+        env, calls = self.fake_gcloud_env()
+        refusal = (
+            "Refusing: no contact email. Set contactEmail in the plan or "
+            "QIR_CONTACT_EMAIL. The script submitted no quota preferences.\n"
+        )
+        result = subprocess.run(
+            ["bash", str(script), "--validate-only"],
+            check=False,
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            env=env,
+        )
+        self.assertEqual((result.returncode, result.stderr), (1, refusal))
+        self.assertFalse(calls.exists())
+        # A dry run only warns, and the printed commands omit --email.
+        dry_run = self.run_script(script, "--dry-run")
+        self.assertEqual(dry_run.returncode, 0, dry_run.stderr)
+        self.assertEqual(
+            dry_run.stderr,
+            "Warning: no contact email. Validation and submission require "
+            "one.\n",
+        )
+        self.assertNotIn("--email", dry_run.stdout)
+        # QIR_CONTACT_EMAIL supplies the missing plan value.
+        overridden = subprocess.run(
+            ["bash", str(script), "--validate-only"],
+            check=False,
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            env={**env, "QIR_CONTACT_EMAIL": "owner@example.com"},
+        )
+        self.assertEqual(overridden.returncode, 0, overridden.stderr)
+        self.assertIn("--email=owner@example.com", calls.read_text())
 
     @unittest.skipUnless(shutil.which("bash"), "bash is not installed")
     def test_script_reports_failed_requests(self) -> None:
@@ -509,6 +600,12 @@ class OutputRenderingTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertEqual(
             result.stderr,
+            "Note: team@example.com must be a Google account with "
+            "cloudquotas.quotas.update on every project, not an unprivileged "
+            "mailing alias. Otherwise, Cloud Quotas denies requests that need "
+            "follow-up information.\n"
+            "Warning: cannot list the quota preferences of example-project. "
+            "Using preference ID hd-preflight-hdb-total-gb-us-central1.\n"
             "Failed preference IDs: hd-preflight-hdb-total-gb-us-central1\n"
             "Fix the errors above and rerun the script. Reruns update the "
             "existing preferences.\n",

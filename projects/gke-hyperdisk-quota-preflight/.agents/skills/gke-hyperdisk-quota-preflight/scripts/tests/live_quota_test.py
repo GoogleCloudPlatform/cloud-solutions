@@ -79,11 +79,47 @@ class CloudQuotasParsingTest(unittest.TestCase):
                 QuotaLimit({}, ("us-east1", "us-west1"), 500.0),
             ],
         )
-        # Entries without a value carry no limit.
-        skipped = index_quota_limits(
-            [quota_info(ZONAL_IOPS, {"details": {}}, limit_entry("7"))]
+        # The JSON form omits a value of 0, so an entry without a value has
+        # a limit of 0 instead of disappearing.
+        with self.assertLogs("preflight.live_quota", "WARNING") as logs:
+            zero = index_quota_limits(
+                [quota_info(ZONAL_IOPS, {"details": {}}, limit_entry("7"))]
+            )
+        self.assertEqual(
+            zero,
+            {ZONAL_IOPS: [QuotaLimit({}, (), 0.0), QuotaLimit({}, (), 7.0)]},
         )
-        self.assertEqual(skipped, {ZONAL_IOPS: [QuotaLimit({}, (), 7.0)]})
+        message = (
+            "WARNING:preflight.live_quota:Cloud Quotas reported no value for "
+            f"{ZONAL_IOPS} default. Assumed a limit of 0."
+        )
+        self.assertEqual(logs.output, [message])
+
+    def test_zero_override_never_falls_back_to_the_default(self) -> None:
+        infos = [
+            quota_info(
+                "HDB-TOTAL-GB-per-project-region",
+                {"details": {}, "dimensions": {"region": "us-central1"}},
+                limit_entry("81920", locations=("us-central1",)),
+            )
+        ]
+        with self.assertLogs("preflight.live_quota", "WARNING") as logs:
+            limits = index_quota_limits(infos)
+        self.assertEqual(regional_limit(limits, CAPACITY, "us-central1"), 0.0)
+        self.assertIn("{'region': 'us-central1'}", logs.output[0])
+
+    def test_missing_quota_ids_log_a_warning(self) -> None:
+        with self.assertLogs("preflight.live_quota", "WARNING") as logs:
+            self.assertEqual(
+                index_quota_limits([quota_info("CPUS-per-project-region")]),
+                {},
+            )
+        quota_ids = ", ".join(sorted(HDB_QUOTA_IDS))
+        self.assertTrue(
+            logs.output[0].endswith(
+                f"Cloud Quotas returned none of the quota IDs {quota_ids}."
+            )
+        )
 
     def test_regional_limit_override_default_and_unlimited(self) -> None:
         limits = index_quota_limits(cloud_quota_infos())
@@ -369,6 +405,35 @@ class LiveQuotaTest(unittest.TestCase):
             self.assertEqual(
                 str(caught.exception), f"Invalid {field} for disk 'd1'."
             )
+
+    def test_storage_pool_disks_log_a_warning(self) -> None:
+        pooled = [
+            {
+                "type": "hyperdisk-balanced",
+                "zone": "us-central1-a",
+                "sizeGb": "100",
+                "storagePool": "projects/p/zones/us-central1-a/storagePools/s",
+            },
+            # Pool disks in other regions do not count toward the warning.
+            {
+                "type": "hyperdisk-balanced",
+                "zone": "us-east1-b",
+                "sizeGb": "100",
+                "storagePool": "projects/p/zones/us-east1-b/storagePools/s",
+            },
+        ]
+        with self.assertLogs("preflight.live_quota", "WARNING") as logs:
+            total, _ = hyperdisk_usage([*self.DISKS, *pooled], "us-central1")
+        # The pool disk still counts as a standalone 100 GB disk.
+        self.assertEqual(total.capacity_gb, 500)
+        message = (
+            "WARNING:preflight.live_quota:Counted 1 Hyperdisk Balanced disks "
+            "in storage pools in us-central1 as standalone disks. Confirm the "
+            "usage in the Google Cloud console."
+        )
+        self.assertEqual(logs.output, [message])
+        with self.assertNoLogs("preflight.live_quota", "WARNING"):
+            hyperdisk_usage(self.DISKS, "us-central1")
 
     def test_cloud_quotas_fill_regional_and_zonal_quota(self) -> None:
         runner = self.runner()

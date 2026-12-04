@@ -2,7 +2,7 @@
   {
     "kind": "compute#region",
     "name": "us-central1",
-    "description": "Offline sample of gcloud compute regions describe output for air-gapped pre-flight testing. It models the commonly observed 80 TiB (81,920 GB) Hyperdisk Balanced regional ceiling with 4,096 GB in use. It omits selfLink so it applies to any project ID in us-central1.",
+    "description": "Offline sample of gcloud compute regions describe output for air-gapped pre-flight testing. It models the commonly observed 80 TiB (81,920 GB) Hyperdisk Balanced regional limit with 4,096 GB in use. It omits selfLink so it applies to any project ID in us-central1.",
     "status": "UP",
     "quotas": [
       {
@@ -40,7 +40,7 @@
   {
     "kind": "compute#region",
     "name": "us-east4",
-    "description": "Offline sample for the multi-project scenario. It models the commonly observed 80 TiB (81,920 GB) Hyperdisk Balanced regional ceiling with 60 TiB (61,440 GB) already in use. It omits selfLink so it applies to any project ID in us-east4.",
+    "description": "Offline sample for the multi-project scenario. It models the commonly observed 80 TiB (81,920 GB) Hyperdisk Balanced regional limit with 60 TiB (61,440 GB) already in use. It omits selfLink so it applies to any project ID in us-east4.",
     "status": "UP",
     "quotas": [
       {
@@ -68,7 +68,7 @@
   {
     "kind": "compute#region",
     "name": "europe-west4",
-    "description": "Offline sample for the multi-project scenario. It models the commonly observed 80 TiB (81,920 GB) Hyperdisk Balanced regional ceiling with no usage. It omits selfLink so it applies to any project ID in europe-west4.",
+    "description": "Offline sample for the multi-project scenario. It models the commonly observed 80 TiB (81,920 GB) Hyperdisk Balanced regional limit with no usage. It omits selfLink so it applies to any project ID in europe-west4.",
     "status": "UP",
     "quotas": [
       {

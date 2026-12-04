@@ -42,13 +42,22 @@ DEFAULT_BOOT_DISK_GB = 100
 # Smallest storage.bootDiskSize that the ComputeClass API accepts.
 MIN_BOOT_DISK_GB = 10
 
+# Ranges of storage.bootDiskProvisionedIops and
+# storage.bootDiskProvisionedThroughput (MiB/s) that the ComputeClass API
+# accepts for hyperdisk-balanced boot disks in GKE 1.37.2-gke.1803000 and
+# later.
+BOOT_DISK_IOPS_RANGE = (3000, 160000)
+BOOT_DISK_THROUGHPUT_RANGE = (140, 2400)
+
 # Values of the ComputeClass storage.bootDiskType enum. The API server
 # rejects other values, so the CLI rejects them too instead of guessing.
 BOOT_DISK_TYPES = frozenset({HDB, PD_BALANCED, PD_SSD, PD_STANDARD})
 
 # Machine series, including the Gen 4 series and the TPU v6e (ct6e) and
 # TPU7x series, that support only Hyperdisk, so sizing always counts their
-# boot disks as Hyperdisk Balanced.
+# boot disks as Hyperdisk Balanced. The Compute Engine machine series tables
+# do not list E4 yet, and the GKE Persistent Disk CSI driver documentation
+# names it among the series that require Hyperdisk.
 HYPERDISK_ONLY_FAMILIES = frozenset(
     {
         "a4",
@@ -89,8 +98,9 @@ A3_ULTRA_PREFIX = "a3-ultragpu"
 HYPERDISK_ONLY_MACHINE_TYPE_PREFIXES = {"a3": (A3_ULTRA_PREFIX,)}
 
 # GKE GPU types that select a Hyperdisk-only machine series: A4 for
-# nvidia-b200, A4X for nvidia-gb200 and nvidia-gb300, A5X for nvidia-vr200,
-# A3 Ultra for nvidia-h200-141gb, and G4 for nvidia-rtx-pro-6000.
+# nvidia-b200, A4X for nvidia-gb200, A4X Max for nvidia-gb300, A5X for
+# nvidia-vr200, A3 Ultra for nvidia-h200-141gb, and G4 for
+# nvidia-rtx-pro-6000.
 HYPERDISK_ONLY_GPU_TYPES = frozenset(
     {
         "nvidia-b200",
@@ -183,7 +193,10 @@ def selects_hyperdisk_only_series(
 
 
 def effective_boot_disk_type(
-    family: str, configured: str, hyperdisk_only: bool
+    family: str,
+    configured: str,
+    hyperdisk_only: bool,
+    uses_storage_pools: bool = False,
 ) -> tuple[str, bool]:
     """Returns the boot disk type that GKE provisions for a rung.
 
@@ -192,6 +205,7 @@ def effective_boot_disk_type(
         configured: bootDiskType from the manifest, or an empty string.
         hyperdisk_only: Whether the rung selects a Hyperdisk-only machine
             series or machine type.
+        uses_storage_pools: Whether the rung sets bootDiskStoragePools.
 
     Returns:
         A tuple of the effective disk type and whether it is a worst-case
@@ -204,11 +218,43 @@ def effective_boot_disk_type(
         return HDB, False
     if configured:
         return configured, False
+    # Hyperdisk Storage Pools hold only Hyperdisk volumes, and the boot
+    # disk type defaults to the disk type of the pool, so size the boot
+    # disk as Hyperdisk Balanced.
+    if uses_storage_pools:
+        return HDB, False
     # Rungs without a machine family can land on a Hyperdisk-only
     # series, so assume Hyperdisk Balanced as the worst case.
     if not family:
         return HDB, True
     return PD_BALANCED, False
+
+
+def bounded_int(
+    value: Any, context: str, valid_range: tuple[int, int]
+) -> int | None:
+    """Returns an optional integer field that must fall within a range.
+
+    Args:
+        value: Parsed YAML or JSON value, or None when the field is unset.
+        context: Location of the value for error messages.
+        valid_range: Smallest and largest accepted values.
+
+    Returns:
+        The integer, or None when the field is unset.
+
+    Raises:
+        PreflightError: If value is not an unquoted integer within
+            valid_range.
+    """
+    # An explicit null means the same as an omitted field.
+    if value is None:
+        return None
+    minimum, maximum = valid_range
+    number = as_int(value, context, minimum=minimum)
+    if number > maximum:
+        raise PreflightError(f"{context} must be at most {maximum}.")
+    return number
 
 
 def parse_rung(index: int, priority: Mapping[str, Any], context: str) -> Rung:
@@ -224,8 +270,11 @@ def parse_rung(index: int, priority: Mapping[str, Any], context: str) -> Rung:
 
     Raises:
         PreflightError: If bootDiskType is not a value of the ComputeClass
-            enum, or bootDiskSize is not an unquoted integer of at least
-            MIN_BOOT_DISK_GB.
+            enum, bootDiskSize is not an unquoted integer of at least
+            MIN_BOOT_DISK_GB, bootDiskProvisionedIops or
+            bootDiskProvisionedThroughput is outside its range or set
+            without bootDiskType: hyperdisk-balanced, or
+            bootDiskStoragePools is set with a Persistent Disk bootDiskType.
     """
     storage = as_mapping(priority.get("storage"), f"{context}.storage")
     family = machine_family(priority)
@@ -247,10 +296,43 @@ def parse_rung(index: int, priority: Mapping[str, Any], context: str) -> Rung:
             minimum=MIN_BOOT_DISK_GB,
         )
     )
+    iops = bounded_int(
+        storage.get("bootDiskProvisionedIops"),
+        f"{context}.storage.bootDiskProvisionedIops",
+        BOOT_DISK_IOPS_RANGE,
+    )
+    throughput = bounded_int(
+        storage.get("bootDiskProvisionedThroughput"),
+        f"{context}.storage.bootDiskProvisionedThroughput",
+        BOOT_DISK_THROUGHPUT_RANGE,
+    )
+    # The ComputeClass API accepts provisioned boot disk performance only
+    # with an explicit hyperdisk-balanced boot disk type, so reject other
+    # combinations instead of guessing.
+    if (iops is not None or throughput is not None) and configured != HDB:
+        raise PreflightError(
+            f"{context}.storage sets bootDiskProvisionedIops or "
+            "bootDiskProvisionedThroughput, which require bootDiskType: "
+            f"{HDB}."
+        )
+    uses_storage_pools = bool(
+        as_list(
+            storage.get("bootDiskStoragePools"),
+            f"{context}.storage.bootDiskStoragePools",
+        )
+    )
+    # A set bootDiskType must match the Hyperdisk type of the pools, and
+    # hyperdisk-balanced is the only Hyperdisk value of the enum.
+    if uses_storage_pools and configured and configured != HDB:
+        raise PreflightError(
+            f"{context}.storage sets bootDiskStoragePools, which require "
+            f"bootDiskType: {HDB} or no bootDiskType."
+        )
     boot_disk_type, assumed = effective_boot_disk_type(
         family,
         configured,
         selects_hyperdisk_only_series(priority, family, context),
+        uses_storage_pools,
     )
     return Rung(
         index=index,
@@ -258,6 +340,10 @@ def parse_rung(index: int, priority: Mapping[str, Any], context: str) -> Rung:
         boot_disk_type=boot_disk_type,
         boot_disk_size_gb=size,
         assumed=assumed,
+        boot_disk_iops=iops,
+        boot_disk_throughput_mibps=throughput,
+        uses_storage_pools=uses_storage_pools,
+        uses_node_pools=bool(priority.get("nodepools")),
     )
 
 

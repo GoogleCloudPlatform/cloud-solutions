@@ -32,7 +32,7 @@ Compute Engine reports the regional and zonal Hyperdisk Balanced quotas for
 capacity in gigabytes (GB), input/output operations per second (IOPS), and
 throughput in mebibytes per second (MiB/s) under different names in each tool:
 
-| Dimension | `gcloud compute regions describe` metric | Cloud Quotas quota ID | Cloud Monitoring `quota_metric` label | Unit |
+| Dimension | `gcloud compute regions describe` metric | Cloud Quotas quota ID | Observed Cloud Monitoring `quota_metric` label | Unit |
 | --- | --- | --- | --- | --- |
 | Capacity | `HDB_TOTAL_GB` | `HDB-TOTAL-GB-per-project-region` | `compute.googleapis.com/hyperdisk_balanced_total_storage` | GB |
 | IOPS | `HDB_TOTAL_IOPS` | `HDB-TOTAL-IOPS-per-project-region` | `compute.googleapis.com/hyperdisk_balanced_total_provisioned_iops` | IOPS |
@@ -45,8 +45,13 @@ Apply the following rules when you read these quotas:
 - Planning documents sometimes call the capacity quota
   `HYPERDISK_BALANCED_GB`. Compute Engine reports it as `HDB_TOTAL_GB`, and
   the CLI accepts both names in quota snapshots.
-- Quota GB use the same binary unit as the Compute Engine disk `sizeGb` field,
-  so 80 tebibytes (TiB) equal 81,920 GB.
+- The public quota documentation lists only the short names `HDB-TOTAL-GB`,
+  `HDB-TOTAL-IOPS`, and `HDB-TOTAL-THROUGHPUT`. The full Cloud Quotas quota
+  IDs and the Cloud Monitoring labels in the table are observed values.
+  Confirm them with `gcloud quotas info list` and Metrics Explorer. The CLI
+  logs a warning when Cloud Quotas returns none of these quota IDs.
+- Compute Engine counts each unit of the disk `sizeGb` field as one quota GB,
+  so 81,920 GB of quota holds 80 tebibytes (TiB) of disks.
 - Starting limits vary by project and region. Observed values range from
   500 GB to 80 TiB (81,920 GB). Because these values are observed behavior
   rather than documented defaults, always use the live limit instead of an
@@ -62,18 +67,23 @@ Apply the following rules when you read these quotas:
 - The first 3,000 IOPS and 140 MiB/s of throughput of each volume are free
   baseline performance that does not count against the IOPS and throughput
   quotas.
-- The IOPS and throughput quotas also have zonal quota IDs that end in
-  `-per-project-zone`, with default limits such as 6,000,000 IOPS and
-  2,000,000 MB/s per zone. A plan does not name the zones of its nodes, so the
+- The Compute Engine quota documentation describes the IOPS and throughput
+  quotas as limits for all Hyperdisk Balanced disks in a zone, and
+  `gcloud compute regions describe` can also report them for a region, so the
+  CLI checks both. The zonal quota IDs end in `-per-project-zone`, with
+  observed limits such as 6,000,000 IOPS and 2,000,000 MB/s per zone. Always
+  use the live zonal limits. A plan does not name the zones of its nodes, so the
   CLI evaluates the worst case: all the regional IOPS and throughput demand,
   with the safety headroom, lands in the busiest zone, and the smallest zonal
   limit of the region applies. Spreading the nodes across zones avoids a
   breach of this worst case.
 
 Verify the current definitions in the
-[Compute Engine disk quotas](https://docs.cloud.google.com/compute/resource-usage#disk_quota)
+[Compute Engine disk quotas](https://docs.cloud.google.com/compute/resource-usage#disk_quota),
+[Hyperdisk Balanced](https://docs.cloud.google.com/compute/docs/disks/hd-types/hyperdisk-balanced),
+[Hyperdisk Balanced High Availability](https://docs.cloud.google.com/compute/docs/disks/hd-types/hyperdisk-balanced-ha),
 and
-[Hyperdisk Balanced](https://docs.cloud.google.com/compute/docs/disks/hd-types/hyperdisk-balanced)
+[ComputeClass storage](https://docs.cloud.google.com/kubernetes-engine/docs/reference/crds/computeclass#storage)
 documentation.
 
 ## Read live quota
@@ -115,7 +125,13 @@ following rules:
   report shows the smallest limit with its source. The current usage is the
   usage of the busiest zone. A Hyperdisk Balanced High Availability disk counts
   in full in both of its replica zones, because its zonal split is unknown.
-- A limit of `-1` means unlimited.
+- A limit of `-1` means unlimited. The JSON form of the Cloud Quotas API omits
+  an int64 value of 0, so the CLI reads an entry without a value as a limit of
+  0 and logs a warning. A zero override for a region or zone never falls back
+  to a larger default.
+- Disks in Hyperdisk Storage Pools count as standalone disks, and the CLI logs
+  a warning, because storage pools have their own quotas and volumes in
+  Advanced performance pools include no baseline performance.
 
 If Cloud Quotas or the disk inventory lookup fails, the CLI keeps the
 `gcloud compute regions describe` values. For an unreported `HDB_TOTAL_GB`, the
@@ -174,28 +190,50 @@ The CLI calculates demand per cluster and sums it per project and region:
     Rungs without `machineFamily`, `machineType`, or `bootDiskType` count as
     `hyperdisk-balanced`, and other machine series default to `pd-balanced`.
     The size is `bootDiskSize`, which defaults to 100 GB and must be at least
-    10 GB. Every node counts the largest Hyperdisk Balanced boot disk across
-    the rungs: `targetNodes x max(boot disk GB)`.
+    10 GB. A rung that lists `nodepools` uses the boot disks of those existing
+    node pools, which the manifests don't describe, so the CLI assumes a
+    100 GB `hyperdisk-balanced` boot disk and reports a WARN assumption. Every
+    node counts the largest Hyperdisk Balanced boot disk across the rungs:
+    `targetNodes x max(boot disk GB)`.
 2.  **Volumes:** Each StatefulSet replica provisions every volume claim
     template: `replicas x claim size`. The CLI rounds sizes up to whole
     gibibytes (GiB) and to the 4 GiB Hyperdisk Balanced minimum. A
-    `type: dynamic` StorageClass counts as its `hyperdisk-type`, and an unknown
-    StorageClass counts as `hyperdisk-balanced`.
+    `type: dynamic` StorageClass of the
+    [Persistent Disk CSI driver](https://github.com/kubernetes-sigs/gcp-compute-persistent-disk-csi-driver)
+    counts as its `hyperdisk-type`. An unknown StorageClass, and a claim
+    without a StorageClass when the manifests mark no default, count as
+    `hyperdisk-balanced` with a WARN assumption. A StorageClass with the
+    `storage-pools` parameter counts against the Hyperdisk Balanced quotas as
+    the worst case, with a WARN assumption.
 3.  **Performance:** The CLI uses the `iops` and `throughput` parameters of the
     `pd.csi.storage.gke.io` VolumeAttributesClass that a claim names in
     `volumeAttributesClassName`. If the manifests omit that class, the CLI
     reports a WARN assumption and uses the StorageClass. Without a
     VolumeAttributesClass, it uses `provisioned-iops-on-create` and
     `provisioned-throughput-on-create` when the StorageClass sets them, and the
-    Compute Engine defaults for the rest, where `x` is the size in GiB:
-    - IOPS: `500x` up to 6 GiB and `MIN(160,000, 6x + 3,000)` above.
+    Compute Engine defaults for the rest. Like the Persistent Disk CSI driver,
+    the CLI reads IOPS as a Kubernetes quantity, so `3k` means 3,000 IOPS, and
+    throughput as bytes per second rounded up to whole MiB/s, so throughput
+    needs a suffix such as `250Mi`. The CLI rejects a throughput without a
+    suffix, which the driver would read as bytes per second. The defaults,
+    where `x` is the size in GiB, are:
+    - IOPS: `500x` up to 6 GiB, and above that `MIN(160,000, 6x + 3,000)` for
+      Hyperdisk Balanced or `MIN(100,000, 6x + 3,000)` for Hyperdisk Balanced
+      High Availability.
     - Throughput: 140 MiB/s up to 6 GiB and `MIN(2,400, 1.5x + 140)` MiB/s
       above.
 
-    Boot disks always use these defaults, because ComputeClasses don't set
-    boot disk IOPS or throughput. The quotas exclude only the 3,000 IOPS and
-    140 MiB/s baseline of each volume, so an untuned 200 GiB boot disk counts
-    1,200 IOPS and 300 MiB/s against the performance quotas.
+    For boot disks, the CLI uses `storage.bootDiskProvisionedIops` and
+    `storage.bootDiskProvisionedThroughput` when a rung sets them, and these
+    defaults otherwise. GKE 1.37.2-gke.1803000 and later accept these fields,
+    from 3,000 to 160,000 IOPS and from 140 to 2,400 MiB/s, only with
+    `bootDiskType: hyperdisk-balanced`. The quotas exclude only the 3,000 IOPS
+    and 140 MiB/s baseline of each volume, so an untuned 200 GiB boot disk
+    counts 1,200 IOPS and 300 MiB/s against the performance quotas. Hyperdisk
+    Storage Pools have their own quotas, which the CLI does not read. A rung
+    that sets `storage.bootDiskStoragePools` counts as `hyperdisk-balanced`
+    against the Hyperdisk Balanced quotas as the worst case, and the CLI
+    reports a WARN assumption.
 4.  **Headroom:** `required = ceil(raw demand x (1 + headroom / 100))`, with a
     default headroom of 20 percent.
 5.  **Projection:** `projected usage = current usage + required`. A finite limit

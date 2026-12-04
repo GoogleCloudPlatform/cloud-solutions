@@ -36,7 +36,12 @@ from preflight.plan import (
     WorkloadTarget,
 )
 from preflight.sizing import hyperdisk_volume_demand, max_demand
-from preflight.specs import Inventory, StorageClassSpec, VolumeClaimSpec
+from preflight.specs import (
+    Inventory,
+    Rung,
+    StorageClassSpec,
+    VolumeClaimSpec,
+)
 from preflight.storage import resolve_storage_class
 
 
@@ -63,6 +68,58 @@ class DemandLine:
             "basis": self.basis,
             **self.demand.to_dict(),
         }
+
+
+def storage_pool_assumption(scope: str, disks: str) -> Assumption:
+    """Returns the WARN assumption for disks in Hyperdisk Storage Pools.
+
+    Hyperdisk Storage Pools have their own capacity and performance quotas,
+    which the CLI does not read, so pool disks count against the Hyperdisk
+    Balanced quotas as the worst case.
+
+    Args:
+        scope: Location of the disks for the report.
+        disks: Description of the disks, such as "100 GB boot disks".
+
+    Returns:
+        The assumption.
+    """
+    return Assumption(
+        Severity.WARN,
+        scope,
+        f"Counted the {disks} in Hyperdisk Storage Pools against the "
+        "Hyperdisk Balanced quotas as the worst case. The CLI does not "
+        "evaluate Hyperdisk Storage Pool quotas.",
+    )
+
+
+def unspecified_rung_assumption(class_name: str, rung: Rung) -> Assumption:
+    """Returns the assumption for a rung without a machine family.
+
+    Args:
+        class_name: ComputeClass name.
+        rung: Rung whose boot disk type is a worst-case assumption.
+
+    Returns:
+        A WARN assumption for existing node pools, whose boot disks can be
+        larger than the assumed default, or an INFO assumption otherwise.
+    """
+    scope = f"ComputeClass {class_name} rung {rung.index}"
+    assumed = f"{rung.boot_disk_size_gb} GB {HDB} boot disk"
+    if rung.uses_node_pools:
+        return Assumption(
+            Severity.WARN,
+            scope,
+            f"The rung selects existing {rung.machine_label}, whose boot "
+            f"disks are not in the manifests. Assumed a {assumed}. Compare it "
+            "with the boot disks of those node pools.",
+        )
+    return Assumption(
+        Severity.INFO,
+        scope,
+        "The rung sets no machineFamily or machineType. Assumed a "
+        f"{assumed} for worst-case sizing.",
+    )
 
 
 def compute_class_demand(
@@ -95,8 +152,13 @@ def compute_class_demand(
     per_rung = [
         (
             rung,
+            # Provisioned boot disk performance replaces the Compute
+            # Engine defaults, which apply when the rung omits it.
             hyperdisk_volume_demand(
-                rung.boot_disk_type, rung.boot_disk_size_gb
+                rung.boot_disk_type,
+                rung.boot_disk_size_gb,
+                rung.boot_disk_iops,
+                rung.boot_disk_throughput_mibps,
             ),
         )
         for rung in spec.rungs
@@ -118,16 +180,18 @@ def compute_class_demand(
     else:
         basis = f"{target.target_nodes} nodes with Persistent Disk boot disks"
     assumptions = [
-        Assumption(
-            Severity.INFO,
-            f"ComputeClass {spec.name} rung {rung.index}",
-            "The rung sets no machineFamily or machineType. Assumed a "
-            f"{rung.boot_disk_size_gb} GB {HDB} boot disk for worst-case "
-            "sizing.",
-        )
+        unspecified_rung_assumption(spec.name, rung)
         for rung in spec.rungs
         if rung.assumed
     ]
+    assumptions.extend(
+        storage_pool_assumption(
+            f"ComputeClass {spec.name} rung {rung.index}",
+            f"{rung.boot_disk_size_gb} GB boot disks",
+        )
+        for rung in spec.rungs
+        if rung.uses_storage_pools
+    )
     line = DemandLine(
         cluster=cluster.name,
         project_id=cluster.project_id,
@@ -233,6 +297,14 @@ def workload_demand(
             inventory, claim, storage_class, f"{scope} claim {claim.name}"
         )
         assumptions.extend(notes)
+        if storage_class.uses_storage_pools:
+            assumptions.append(
+                storage_pool_assumption(
+                    f"{scope} claim {claim.name}",
+                    f"{claim.size_gb:,} GiB volumes of StorageClass "
+                    f"{storage_class.name}",
+                )
+            )
         per_volume = hyperdisk_volume_demand(
             storage_class.demand_disk_type, claim.size_gb, iops, throughput
         )

@@ -188,6 +188,100 @@ class ComputeClassParsingTest(unittest.TestCase):
         with self.assertRaisesRegex(PreflightError, "unquoted"):
             self.parse(rung("n4", HDB, "50"))
 
+    def test_provisioned_boot_disk_performance(self) -> None:
+        priority = rung("n4", HDB, 200)
+        priority["storage"]["bootDiskProvisionedIops"] = 10000
+        priority["storage"]["bootDiskProvisionedThroughput"] = 500
+        (tuned,) = self.parse(priority)
+        self.assertEqual(tuned.boot_disk_iops, 10000)
+        self.assertEqual(tuned.boot_disk_throughput_mibps, 500)
+        # Rungs without the fields, or with explicit nulls, keep the
+        # Compute Engine defaults.
+        untuned = rung("c4", HDB, 200)
+        untuned["storage"]["bootDiskProvisionedIops"] = None
+        (default,) = self.parse(untuned)
+        self.assertIsNone(default.boot_disk_iops)
+        self.assertIsNone(default.boot_disk_throughput_mibps)
+
+    def test_provisioned_boot_disk_performance_ranges(self) -> None:
+        context = "ComputeClass cc priority 1.storage"
+        for field, value, message in (
+            ("bootDiskProvisionedIops", 2999, "must be at least 3000."),
+            ("bootDiskProvisionedIops", 160001, "must be at most 160000."),
+            ("bootDiskProvisionedThroughput", 139, "must be at least 140."),
+            ("bootDiskProvisionedThroughput", 2401, "must be at most 2400."),
+            ("bootDiskProvisionedIops", "6000", "must be an unquoted integer."),
+        ):
+            priority = rung("n4", HDB)
+            priority["storage"][field] = value
+            with (
+                self.subTest(field=field, value=value),
+                self.assertRaises(PreflightError) as caught,
+            ):
+                self.parse(priority)
+            self.assertEqual(
+                str(caught.exception), f"{context}.{field} {message}"
+            )
+        # The API accepts the boundary values.
+        priority = rung("n4", HDB)
+        priority["storage"]["bootDiskProvisionedIops"] = 160000
+        priority["storage"]["bootDiskProvisionedThroughput"] = 140
+        (boundary,) = self.parse(priority)
+        self.assertEqual(
+            (boundary.boot_disk_iops, boundary.boot_disk_throughput_mibps),
+            (160000, 140),
+        )
+
+    def test_provisioned_performance_requires_hyperdisk_balanced(self) -> None:
+        message = (
+            "ComputeClass cc priority 1.storage sets bootDiskProvisionedIops "
+            "or bootDiskProvisionedThroughput, which require bootDiskType: "
+            "hyperdisk-balanced."
+        )
+        # Gen 4 rungs size Hyperdisk Balanced even without bootDiskType,
+        # but the API still requires the explicit type for these fields.
+        for disk_type in (None, "pd-balanced"):
+            priority = rung("n4", disk_type)
+            priority.setdefault("storage", {})[
+                "bootDiskProvisionedThroughput"
+            ] = 300
+            with (
+                self.subTest(disk_type=disk_type),
+                self.assertRaises(PreflightError) as caught,
+            ):
+                self.parse(priority)
+            self.assertEqual(str(caught.exception), message)
+
+    def test_boot_disk_storage_pools(self) -> None:
+        pools = [{"name": "boot-pool", "zone": "us-central1-a"}]
+        # Storage Pools hold only Hyperdisk volumes, so an n2 rung without
+        # bootDiskType sizes a Hyperdisk Balanced boot disk.
+        (pooled,) = self.parse(
+            {"machineFamily": "n2", "storage": {"bootDiskStoragePools": pools}}
+        )
+        self.assertEqual(pooled.boot_disk_type, HDB)
+        self.assertFalse(pooled.assumed)
+        self.assertTrue(pooled.uses_storage_pools)
+        (unpooled,) = self.parse(rung("n4", HDB))
+        self.assertFalse(unpooled.uses_storage_pools)
+        priority = rung("n2", "pd-balanced")
+        priority["storage"]["bootDiskStoragePools"] = pools
+        with self.assertRaises(PreflightError) as caught:
+            self.parse(priority)
+        self.assertEqual(
+            str(caught.exception),
+            "ComputeClass cc priority 1.storage sets bootDiskStoragePools, "
+            "which require bootDiskType: hyperdisk-balanced or no "
+            "bootDiskType.",
+        )
+        with self.assertRaisesRegex(PreflightError, "must be a list"):
+            self.parse(
+                {
+                    "machineFamily": "n4",
+                    "storage": {"bootDiskStoragePools": "boot-pool"},
+                }
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

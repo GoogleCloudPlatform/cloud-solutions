@@ -31,6 +31,14 @@ class Rung:
         boot_disk_type: Boot disk type that GKE provisions for the rung.
         boot_disk_size_gb: Boot disk size in GB.
         assumed: Whether the boot disk type is a worst-case assumption.
+        boot_disk_iops: storage.bootDiskProvisionedIops, or None for the
+            Compute Engine default.
+        boot_disk_throughput_mibps: storage.bootDiskProvisionedThroughput,
+            or None for the Compute Engine default.
+        uses_storage_pools: Whether the rung sets
+            storage.bootDiskStoragePools.
+        uses_node_pools: Whether the rung selects existing node pools, whose
+            boot disks the manifests do not describe.
     """
 
     index: int
@@ -38,6 +46,10 @@ class Rung:
     boot_disk_type: str
     boot_disk_size_gb: int
     assumed: bool
+    boot_disk_iops: int | None = None
+    boot_disk_throughput_mibps: int | None = None
+    uses_storage_pools: bool = False
+    uses_node_pools: bool = False
 
 
 @dataclasses.dataclass(frozen=True)
@@ -61,6 +73,8 @@ class StorageClassSpec:
         provisioned_iops: provisioned-iops-on-create, if set.
         provisioned_throughput_mibps: provisioned-throughput-on-create.
         is_default: Whether the StorageClass is the cluster default.
+        uses_storage_pools: Whether the storage-pools parameter places the
+            volumes in Hyperdisk Storage Pools.
     """
 
     name: str
@@ -70,6 +84,7 @@ class StorageClassSpec:
     provisioned_iops: int | None = None
     provisioned_throughput_mibps: int | None = None
     is_default: bool = False
+    uses_storage_pools: bool = False
 
     @property
     def demand_disk_type(self) -> str:

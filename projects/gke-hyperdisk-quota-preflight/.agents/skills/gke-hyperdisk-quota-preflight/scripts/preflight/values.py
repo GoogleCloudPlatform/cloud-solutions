@@ -48,17 +48,16 @@ MAX_INPUT_INTEGER = 2**63 - 1
 # or HTML markup to reports, or terminal control sequences to logs.
 UNSAFE_REPORT_CHARACTER = re.compile(r"[^\w .,:/()-]")
 
-# Subset of the Kubernetes quantity syntax without signs or negative
-# exponents, so negative and fractional-byte values fail validation. A
+# Subset of the Kubernetes quantity syntax without negative signs or negative
+# exponents, so negative and fractional-byte values fail validation. The
+# number accepts the 5, 5.5, 5., and .5 forms with an optional plus sign. A
 # positive decimal exponent, such as 1e10, has at most three digits, because
 # any larger exponent exceeds MAX_INPUT_INTEGER for a nonzero number. A bare E
 # suffix means exa, as in Kubernetes.
 QUANTITY_PATTERN = re.compile(
-    r"^([0-9]+(?:\.[0-9]+)?)(?:([KMGTPE]i|[kMGTPEm])|[eE]\+?([0-9]{1,3}))?$"
+    r"^\+?([0-9]+(?:\.[0-9]*)?|\.[0-9]+)"
+    r"(?:([KMGTPE]i|[kMGTPEm])|[eE]\+?([0-9]{1,3}))?$"
 )
-# ASCII digits only. str.isdigit() also accepts characters such as superscript
-# digits that int() rejects.
-DIGITS_PATTERN = re.compile(r"[0-9]+")
 # Decimal multipliers convert values such as 1.1Ti to bytes without
 # binary floating-point rounding before the GiB round-up.
 QUANTITY_MULTIPLIERS = {
@@ -276,20 +275,15 @@ def checked_quota_value(value: float, context: str, is_limit: bool) -> float:
     return value
 
 
-def parse_quantity(
-    value: Any, context: str, allow_exponent: bool = False
-) -> decimal.Decimal:
-    """Parses a Kubernetes resource quantity into bytes.
+def parse_quantity(value: Any, context: str) -> decimal.Decimal:
+    """Parses a Kubernetes resource quantity.
 
     Args:
-        value: Quantity such as 50Gi, 1Ti, 100G, or, for storage sizes, 1e10.
+        value: Quantity such as 50Gi, 1Ti, 100G, 3k, or 1e10.
         context: Location of the value for error messages.
-        allow_exponent: Whether to accept a positive decimal exponent. Only
-            storage sizes accept one, because a plain throughput number
-            means MiB/s, not bytes.
 
     Returns:
-        The quantity in bytes.
+        The quantity as a decimal number, in bytes for storage quantities.
 
     Raises:
         PreflightError: If the quantity uses an unsupported format or
@@ -297,7 +291,7 @@ def parse_quantity(
     """
     text = str(value).strip()
     match = QUANTITY_PATTERN.match(text)
-    if match is None or (match.group(3) and not allow_exponent):
+    if match is None:
         raise PreflightError(
             f"{context} has an unsupported Kubernetes quantity: "
             f"{excerpt(text)}."
@@ -330,16 +324,17 @@ def quantity_to_gib(value: Any, context: str) -> int:
     Raises:
         PreflightError: If the quantity is invalid or not positive.
     """
-    size_gib = math.ceil(
-        parse_quantity(value, context, allow_exponent=True) / GIB_BYTES
-    )
+    size_gib = math.ceil(parse_quantity(value, context) / GIB_BYTES)
     if size_gib <= 0:
         raise PreflightError(f"{context} must be a positive storage size.")
     return size_gib
 
 
 def parse_iops(value: Any, context: str) -> int | None:
-    """Parses a provisioned-iops-on-create StorageClass parameter.
+    """Parses a provisioned IOPS parameter.
+
+    The PD CSI driver parses the value as a Kubernetes quantity, so 3k means
+    3,000 IOPS.
 
     Args:
         value: Parameter value, or None.
@@ -349,37 +344,48 @@ def parse_iops(value: Any, context: str) -> int | None:
         The IOPS value, or None when the parameter is not set.
 
     Raises:
-        PreflightError: If the value is not a whole number or exceeds
-            MAX_INPUT_INTEGER.
+        PreflightError: If the value is not a quantity of whole IOPS or
+            exceeds MAX_INPUT_INTEGER.
     """
     text = str(value).strip() if value is not None else ""
     if not text:
         return None
-    if not DIGITS_PATTERN.fullmatch(text):
+    quantity = parse_quantity(text, context)
+    if quantity != quantity.to_integral_value():
         raise PreflightError(f"{context} must be a whole number of IOPS.")
-    return int(parse_quantity(text, context))
+    return int(quantity)
 
 
 def parse_throughput_mibps(value: Any, context: str) -> int | None:
-    """Parses a provisioned-throughput-on-create StorageClass parameter.
+    """Parses a provisioned throughput parameter such as 250Mi.
+
+    The PD CSI driver parses the value as a quantity of bytes per second and
+    rounds it up to whole MiB/s, so a plain number such as 250 means 250
+    bytes per second, which Compute Engine rejects.
 
     Args:
-        value: Parameter value such as 250Mi. Plain numbers mean MiB/s.
+        value: Parameter value, or None.
         context: Location of the value for error messages.
 
     Returns:
         The throughput in MiB/s, or None when the parameter is not set.
 
     Raises:
-        PreflightError: If the value is not a valid quantity or exceeds
-            MAX_INPUT_INTEGER.
+        PreflightError: If the value is not a valid quantity, has no unit, or
+            exceeds MAX_INPUT_INTEGER.
     """
     text = str(value).strip() if value is not None else ""
     if not text:
         return None
     quantity = parse_quantity(text, context)
-    if DIGITS_PATTERN.fullmatch(text):
-        return int(quantity)
+    # parse_quantity accepted the text, so the pattern matches. A quantity
+    # without a suffix, such as 250 or 2.5e8, is bytes per second.
+    match = QUANTITY_PATTERN.match(text)
+    if match is not None and match.group(2) is None:
+        raise PreflightError(
+            f"{context} has no unit. The PD CSI driver reads a plain number "
+            "as bytes per second, so use a Mi suffix, such as 250Mi."
+        )
     return math.ceil(quantity / MIB_BYTES)
 
 

@@ -31,7 +31,7 @@ scaleOutPlan:
   headroomPercent: 20
   projectId: example-project
   region: us-central1
-  contactEmail: platform-team@example.com
+  contactEmail: quota-owner@example.com
   clusters:
     - name: gke-testbed
       computeClasses:

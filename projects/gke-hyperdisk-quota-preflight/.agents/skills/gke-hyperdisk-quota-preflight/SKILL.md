@@ -5,8 +5,8 @@ description: >-
   throughput demand of GKE ComputeClass scale-out plans against quota. Use when
   asked to size Hyperdisk quota, run a pre-flight check before a GKE scale-out
   or a migration to fourth-generation machine series, investigate node
-  provisioning timeouts near the 80 TiB regional ceiling, or prepare quota
-  increase requests. Don't use for submitting quota requests without
+  provisioning timeouts near the regional Hyperdisk Balanced limit, or prepare
+  quota increase requests. Don't use for submitting quota requests without
   human approval, sizing compute or accelerator quotas, or migrating Compute
   Engine Persistent Disks to Hyperdisk.
 ---
@@ -95,6 +95,10 @@ Verify the execution environment before you run discovery commands:
     KUBECONFIG="${WORK_DIR}/kubeconfig" gcloud container clusters get-credentials "<cluster>" --location="<location>" --project="<project-id>" --dns-endpoint
     ```
 
+    If the IP-based endpoint is enabled but `kubectl` times out because the
+    endpoint is reachable only from a private network, run the command with
+    `--dns-endpoint` instead.
+
 4.  **Identity and Access Management (IAM) permissions and APIs:** The
     read-only steps need Compute Viewer (`roles/compute.viewer`), Kubernetes
     Engine Viewer (`roles/container.viewer`), and Cloud Quotas Viewer
@@ -105,9 +109,9 @@ Verify the execution environment before you run discovery commands:
     to read limits that `gcloud compute regions describe` omits and to submit
     QIRs.
 
-    Kubernetes Engine Viewer also covers the optional VolumeAttributesClass
-    export in Step 1. If a custom role omits that access, the export returns
-    `Forbidden`. Continue as that step describes.
+    Kubernetes Engine Viewer might not cover the optional
+    VolumeAttributesClass export in Step 1. If the export returns `Forbidden`,
+    continue as that step describes.
 
 5.  **Failure handling:** If a tool is missing, no account is active, a command
     returns `PERMISSION_DENIED` or `NOT_FOUND`, or the CLI exits with code `2`,
@@ -147,8 +151,9 @@ Apply these rules in every step:
   `assets/` directory of this skill. If a value fails validation, stop and ask
   the operator. The CLI repeats the project ID and region checks. It also
   rejects invalid Kubernetes names, plan names with unsupported characters,
-  boot disk types and sizes that the ComputeClass API rejects, malformed
-  contact emails, numbers above the signed 64-bit integer range, YAML aliases,
+  boot disk types, sizes, and provisioned performance that the ComputeClass API
+  rejects, malformed contact emails, numbers above the signed 64-bit integer
+  range, YAML aliases,
   and input files that are not regular files or exceed 32 mebibytes (MiB). It
   also stops when all input files of a run exceed 128 MiB combined. It skips,
   with a warning, an invalid ComputeClass, StatefulSet, or
@@ -190,6 +195,13 @@ to map quota names across tools.
     ```bash
     gcloud container clusters describe "<cluster>" --location="<location>" --project="<project-id>" --format="json(name,location,currentMasterVersion,autoscaling,nodePools)"
     ```
+
+    A ComputeClass rung that lists `nodepools` uses the boot disks of those
+    node pools, which the manifests don't describe. The CLI assumes a 100 GB
+    `hyperdisk-balanced` boot disk for such a rung and reports a WARN
+    assumption. Compare `config.diskType` and `config.diskSizeGb` of each
+    listed node pool with that assumption, and tell the operator about any
+    larger Hyperdisk boot disk.
 
 3.  Export the ComputeClasses, StorageClasses, StatefulSets, and
     PersistentVolumeClaims of the cluster:
@@ -291,7 +303,7 @@ to map quota names across tools.
     | `preflight_report.json` | Machine-readable regional and zonal quota checks, demand lines, findings, QIRs, and assumptions. |
     | `preflight_report.md` | Assessment report for human review. |
     | `request_quota_increases.sh` | Script that lists every QIR and submits nothing until the operator types `submit`. It supports `--dry-run` and `--validate-only`. |
-    | `bulk_qir_payload.csv` | Comma-separated values (CSV) payload with one row per QIR across all projects. |
+    | `bulk_qir_payload.csv` | Comma-separated values (CSV) summary with one row per QIR across all projects, for review. Cloud Quotas has no CSV upload. |
     | `quota_snapshot.json` | Quota values that `--live` mode read, for offline replay. |
 
 3.  Show the requests without submitting them:
@@ -303,19 +315,25 @@ to map quota names across tools.
 4.  Ask the operator for explicit approval of every request. After approval,
     the operator can run the script with `--validate-only`, which asks the
     Cloud Quotas API to validate every request without submitting it, and then
-    run the script in an interactive terminal and type `submit`. The script
-    runs `gcloud quotas preferences update --allow-missing` with deterministic
-    preference IDs, so the first run creates each preference and reruns update
-    it to the newly calculated value. Confirm that the contact email belongs
-    to a Google account with `cloudquotas.quotas.update` on every project in
-    the plan, not an unprivileged mailing alias, because Cloud Quotas denies a
-    request that needs follow-up information otherwise. Never pipe input into
-    the script, never run it without `--dry-run`, and never run
+    run the script in an interactive terminal and type `submit`. A valid
+    request can still be partially approved or denied. Cloud Quotas keeps one
+    quota preference for each quota and region, so the script looks up an
+    existing preference with a read-only `gcloud quotas preferences list` call
+    and updates it. Without one, it runs
+    `gcloud quotas preferences update --allow-missing` with a deterministic
+    preference ID, so the first run creates the preference and reruns update
+    it to the newly calculated value. The Cloud Quotas API requires a contact
+    email for quota increases, so the script refuses to validate or submit
+    without one. Confirm that the contact email belongs to a Google account
+    with `cloudquotas.quotas.update` on every project in the plan, not an
+    unprivileged mailing alias, because Cloud Quotas denies a request that
+    needs follow-up information otherwise. Never pipe input into the script,
+    never run it without `--dry-run`, and never run
     `gcloud quotas preferences update` yourself.
 
-5.  For estates with many projects, hand `bulk_qir_payload.csv` to the quota
-    approver or the account team instead of running the script project by
-    project.
+5.  For estates with many projects, share `bulk_qir_payload.csv` with the quota
+    approver or the account team so that they can review every request in one
+    table.
 
 6.  After Google Cloud grants the quota, repeat Step 2 and confirm a PASS status
     before the scale-out starts.

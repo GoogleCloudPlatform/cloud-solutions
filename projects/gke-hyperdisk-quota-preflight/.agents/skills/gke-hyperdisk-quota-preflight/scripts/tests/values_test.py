@@ -79,10 +79,8 @@ class ValueFormattingTest(unittest.TestCase):
         largest = str(MAX_INPUT_INTEGER)
         self.assertEqual(as_int(MAX_INPUT_INTEGER, "t"), MAX_INPUT_INTEGER)
         self.assertEqual(parse_iops(largest, "t"), MAX_INPUT_INTEGER)
-        self.assertEqual(
-            parse_throughput_mibps(largest, "t"), MAX_INPUT_INTEGER
-        )
-        self.assertEqual(parse_throughput_mibps("250", "t"), 250)
+        # 8,191 PiB/s is the largest whole-PiB rate below 2**63 bytes.
+        self.assertEqual(parse_throughput_mibps("8191Pi", "t"), 8191 * 2**30)
         self.assertEqual(parse_throughput_mibps("1Gi", "t"), 1024)
         # gcloud compute regions describe reports some unrelated quota limits
         # above the 64-bit range, so quota values have no upper bound.

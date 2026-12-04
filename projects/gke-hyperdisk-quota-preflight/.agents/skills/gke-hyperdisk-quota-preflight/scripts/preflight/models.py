@@ -73,7 +73,8 @@ PD_CSI_PROVISIONER = "pd.csi.storage.gke.io"
 # Prefix of the Cloud Quotas preference IDs that the QIR script creates or
 # updates. It matches the default Terraform resource_prefix and stays short so
 # that the longest ID, with the longest quota name and region name, fits the
-# 63-character limit of user-specified resource IDs.
+# 63-character resource ID length that Google API guidance (AIP-122)
+# recommends. Cloud Quotas documents only that the ID is unique in its parent.
 PREFERENCE_ID_PREFIX = "hd-preflight"
 
 

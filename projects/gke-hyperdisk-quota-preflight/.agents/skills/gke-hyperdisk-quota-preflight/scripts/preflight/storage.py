@@ -28,7 +28,6 @@ from typing import Any
 from preflight.compute_classes import parse_compute_class
 from preflight.models import (
     COMPUTE_CLASS_KIND,
-    DYNAMIC,
     HDB,
     PD_BALANCED,
     PD_CSI_PROVISIONER,
@@ -77,16 +76,10 @@ DEFAULT_CLASS_ANNOTATIONS = (
     "storageclass.kubernetes.io/is-default-class",
     "storageclass.beta.kubernetes.io/is-default-class",
 )
-GKE_DEFAULT_STORAGE_CLASS = "standard-rwo"
-# Parameters that the CLI assumes for built-in GKE StorageClasses
-# that claims reference but the manifests do not define.
+# Parameters that the CLI assumes for the StorageClasses that GKE documents
+# as built in, when claims reference them but the manifests do not define
+# them. Other names, such as dynamic-rwo, take the unknown StorageClass path.
 BUILTIN_STORAGE_CLASS_PARAMETERS = {
-    "dynamic-rwo": {
-        "type": DYNAMIC,
-        "pd-type": PD_BALANCED,
-        "hyperdisk-type": HDB,
-        "use-allowed-disk-topology": "true",
-    },
     "premium-rwo": {"type": PD_SSD},
     "standard": {"type": PD_STANDARD},
     "standard-rwo": {"type": PD_BALANCED},
@@ -138,6 +131,7 @@ def storage_class_from_parameters(
             f"{context} provisioned-throughput-on-create",
         ),
         is_default=is_default,
+        uses_storage_pools=bool(parameters.get("storage-pools")),
     )
 
 
@@ -328,10 +322,7 @@ def builtin_storage_class(name: str) -> StorageClassSpec:
         The StorageClass.
     """
     return storage_class_from_parameters(
-        name,
-        PD_CSI_PROVISIONER,
-        BUILTIN_STORAGE_CLASS_PARAMETERS[name],
-        is_default=name == GKE_DEFAULT_STORAGE_CLASS,
+        name, PD_CSI_PROVISIONER, BUILTIN_STORAGE_CLASS_PARAMETERS[name]
     )
 
 
@@ -354,7 +345,6 @@ def resolve_storage_class(
     # claim creates no new disk.
     if name == "":
         return None, []
-    assumptions = []
     if name is None:
         # Sort by name so the choice is deterministic when the manifests
         # mark more than one default StorageClass.
@@ -364,39 +354,39 @@ def resolve_storage_class(
         )
         if defaults:
             return defaults[0], []
-        name = GKE_DEFAULT_STORAGE_CLASS
-        assumptions.append(
+        # GKE installs Persistent Disk defaults, standard-rwo or standard,
+        # but a cluster can mark a Hyperdisk StorageClass as its default.
+        return StorageClassSpec(name="default", disk_type=HDB), [
             Assumption(
-                Severity.INFO,
+                Severity.WARN,
                 scope,
-                "No default StorageClass in the manifests. Assumed the GKE "
-                f"default {GKE_DEFAULT_STORAGE_CLASS} ({PD_BALANCED}).",
+                "No default StorageClass in the manifests. Assumed "
+                f"{HDB} volumes for worst-case sizing. Export the "
+                "StorageClasses of the cluster to size its actual default.",
             )
-        )
+        ]
     if name in inventory.storage_classes:
-        return inventory.storage_classes[name], assumptions
+        return inventory.storage_classes[name], []
     if name in BUILTIN_STORAGE_CLASS_PARAMETERS:
         storage_class = builtin_storage_class(name)
-        assumptions.append(
+        return storage_class, [
             Assumption(
                 Severity.INFO,
                 scope,
                 f"Assumed the built-in GKE StorageClass {name} "
                 f"({storage_class.describe()}).",
             )
-        )
-        return storage_class, assumptions
+        ]
     # Assume Hyperdisk Balanced for an unknown StorageClass so
     # sizing errs toward higher quota demand.
-    assumptions.append(
+    return StorageClassSpec(name=name, disk_type=HDB), [
         Assumption(
             Severity.WARN,
             scope,
             f"StorageClass {name} is missing from the manifests. Assumed "
             f"{HDB} volumes for worst-case sizing.",
         )
-    )
-    return StorageClassSpec(name=name, disk_type=HDB), assumptions
+    ]
 
 
 def add_plan_target(

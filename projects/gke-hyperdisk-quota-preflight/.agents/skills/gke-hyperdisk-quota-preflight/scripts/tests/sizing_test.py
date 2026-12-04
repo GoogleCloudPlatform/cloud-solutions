@@ -68,6 +68,21 @@ class HyperdiskSizingTest(unittest.TestCase):
             DiskDemand(200, 600, 150, 100, 3600, 290),
         )
 
+    def test_high_availability_caps_default_iops(self) -> None:
+        # 6 x 20,000 + 3,000 = 123,000 IOPS stays under the zonal
+        # 160,000 cap, but High Availability volumes stop at 100,000.
+        self.assertEqual(default_hdb_iops(20000), 123000)
+        self.assertEqual(default_hdb_iops(20000, HDB), 123000)
+        self.assertEqual(default_hdb_iops(20000, HDB_HA), 100000)
+        # The cap starts above (100,000 - 3,000) / 6 = 16,166.7 GiB.
+        self.assertEqual(default_hdb_iops(16166, HDB_HA), 99996)
+        self.assertEqual(default_hdb_iops(16167, HDB_HA), 100000)
+        self.assertEqual(default_hdb_iops(6, HDB_HA), 3000)
+        self.assertEqual(
+            hyperdisk_volume_demand(HDB_HA, 20000),
+            DiskDemand(40000, 97000, 2260, 20000, 100000, 2400),
+        )
+
     def test_other_disk_types_have_no_demand(self) -> None:
         for disk_type in ("pd-balanced", "pd-ssd", "hyperdisk-extreme", ""):
             with self.subTest(disk_type=disk_type):

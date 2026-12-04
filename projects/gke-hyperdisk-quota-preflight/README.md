@@ -4,10 +4,11 @@ Google Kubernetes Engine (GKE) custom ComputeClasses that use fourth-generation
 (Gen 4) machine series, such as `n4` and `c4`, provision Hyperdisk Balanced boot
 disks and volumes, because these series support only Hyperdisk. The regional
 Hyperdisk Balanced capacity quota varies by project and region. Observed
-starting values range from 500 gigabytes (GB) to 80 tebibytes (TiB), or
-81,920 GB, because quota GB use the binary unit of the disk `sizeGb` field, so
-1 GB equals 1 gibibyte (GiB). When a scale-out exhausts this quota, node
-provisioning times out and resembles a compute stockout.
+starting values, not documented defaults, range from 500 gigabytes (GB) to
+81,920 GB. Compute Engine counts each unit of the disk `sizeGb` field as one
+quota GB, so 81,920 GB of quota holds 80 tebibytes (TiB) of disks. When a
+scale-out exhausts this quota, node provisioning times out and resembles a
+compute stockout.
 
 This project provides an [Agent Skill](https://agentskills.io/home) with a
 deterministic Python command-line interface (CLI) that sizes the worst-case
@@ -106,6 +107,12 @@ never needs the testbed roles.
     - Compute Viewer (`roles/compute.viewer`)
     - Kubernetes Engine Viewer (`roles/container.viewer`)
     - Cloud Quotas Viewer (`roles/cloudquotas.viewer`)
+
+  [Cloud Quotas permissions](https://cloud.google.com/docs/quotas/permissions)
+  also lists `monitoring.timeSeries.list` for programmatic quota access. If
+  `gcloud quotas info list` returns `PERMISSION_DENIED`, add Monitoring Viewer
+  (`roles/monitoring.viewer`).
+
 - The Cloud Quotas API enabled on every project in the plan, so that the CLI
   can read the limits that `gcloud compute regions describe` omits. An account
   with the `serviceusage.services.enable` permission, such as Service Usage
@@ -119,7 +126,11 @@ never needs the testbed roles.
 
 - Cloud Quotas Admin (`roles/cloudquotas.admin`), the narrowest predefined role
   with the `cloudquotas.quotas.update` permission, on every project in the
-  plan. Only the person who submits the QIRs needs it.
+  plan. Only the person who submits the QIRs needs it. If a request returns
+  `PERMISSION_DENIED`, grant Quota Administrator
+  (`roles/servicemanagement.quotaAdmin`), which
+  [Cloud Quotas permissions](https://cloud.google.com/docs/quotas/permissions)
+  also lists for quota changes.
 
 ### Optional Terraform testbed in a sandbox project
 
@@ -190,7 +201,7 @@ never needs the testbed roles.
 The offline quota snapshot lets you evaluate the scenarios without Google Cloud
 credentials:
 
-1.  Run the scenario that fits within the 80 TiB ceiling:
+1.  Run the scenario that fits within the 81,920 GB limit:
 
     ```bash
     .venv/bin/python "${PREFLIGHT_CLI}" \
@@ -201,7 +212,7 @@ credentials:
 
     The CLI exits with code `0` and reports a projected usage of 4,456 GB.
 
-1.  Run the scenario that breaches the 80 TiB ceiling:
+1.  Run the scenario that breaches the 81,920 GB limit:
 
     ```bash
     .venv/bin/python "${PREFLIGHT_CLI}" \
@@ -225,7 +236,7 @@ credentials:
 
     The CLI exits with code `1`. `bulk_qir_payload.csv` has one row for
     `us-east4` and one for `europe-west4`. The `us-central1` project fits under
-    the ceiling.
+    its limit.
 
 The CLI exit code tells automation how to proceed:
 
@@ -249,8 +260,9 @@ Each output directory contains the following artifacts:
   carry no zonal limits.
 - `request_quota_increases.sh`: script that lists every QIR and submits nothing
   until an operator types `submit`.
-- `bulk_qir_payload.csv`: CSV payload with one row per
-  QIR across all projects.
+- `bulk_qir_payload.csv`: comma-separated values (CSV) summary with one row per
+  QIR across all projects, for review in a spreadsheet. Cloud Quotas has no CSV
+  upload, so submit the requests with `request_quota_increases.sh`.
 
 ## Deploy the testbed with Terraform
 
@@ -269,9 +281,10 @@ management fee is its main cost. For free tier credits, see
     ```
 
     A cluster without node pools needs GKE 1.36.4-gke.1469000 or later. If the
-    `REGULAR` release channel doesn't offer that version in your zone, the plan
-    stops with a precondition error. Rerun the command with
-    `-var="release_channel=RAPID"`.
+    `REGULAR` release channel doesn't offer that version in your zone, the
+    apply stops with a precondition error before it creates the cluster, and
+    the network and service account that it already created stay in place.
+    Rerun the command with `-var="release_channel=RAPID"`.
 
 1.  Optionally, verify that `kubectl` reaches the control plane. The
     `get_credentials_command` Terraform output prints the same
@@ -381,14 +394,19 @@ The QIR script never submits a request without confirmation:
     bash preflight-output/live-fail-80tib-breach/request_quota_increases.sh
     ```
 
-    The script runs `gcloud quotas preferences update --allow-missing` once
-    for each request with a deterministic preference ID, so the first run
-    creates each preference and later runs update it to the newly calculated
-    value. To have the Cloud Quotas API validate the requests without
-    submitting them, run the script with `--validate-only`.
+    The script requires a contact email, because the Cloud Quotas API requires
+    one for quota increases. Cloud Quotas keeps one quota preference for each
+    quota and region, so the script first looks up an existing preference and
+    updates it. Without one, it runs
+    `gcloud quotas preferences update --allow-missing` with a deterministic
+    preference ID, so the first run creates the preference and later runs
+    update it to the newly calculated value. To have the Cloud Quotas API
+    validate the requests without submitting them, run the script with
+    `--validate-only`. A valid request can still be partially approved or
+    denied.
 
 1.  For estates with many projects, share `bulk_qir_payload.csv` with your quota
-    approver or account team.
+    approver or account team for review.
 
 ## Clean up the environment
 
