@@ -1,0 +1,131 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+---
+entity_type: Lab
+version: 2
+default_locale: en
+title:
+  locales:
+    en: "Agentic Security Log Analytics with BigQuery Conversational Analytics"
+    ko: "BigQuery Conversational Analytics 기반 에이전틱 보안 로그 분석 랩"
+description:
+  locales:
+    en: "Investigate 30 days of historical SQLi, ATO, and IDOR security telemetry using BigQuery Conversational Analytics, author real-time Cloud Logging LQL log-based alerts, and verify live attacks against Cloud Run and Cloud Spanner."
+    ko: "BigQuery Conversational Analytics로 30일간의 SQLi, ATO, IDOR 보안 로그를 자연어로 분석하고, Cloud Logging LQL 실시간 로그 기반 알림을 구성한 뒤 Cloud Run과 Cloud Spanner 대상 실시간 공격을 검증합니다."
+instruction:
+  type: markdown
+  uri:
+    locales:
+      en: docs/QWIKLABS.md
+      ko: docs/QWIKLABS_ko.md
+duration: 60
+max_duration: 90
+credits: 0
+level: intermediate
+tags:
+  - bigquery
+  - cloud-logging
+  - cloud-monitoring
+  - cloud-run
+  - spanner
+  - security
+environment:
+  resources:
+    - type: gcp_project
+      id: project_0
+      variant: gcpfree
+      allowed_locations:
+        - us-central1
+        - us-west1
+        - us-west4
+        - us-east1
+        - us-east4
+      startup_script:
+        type: Qwiklabs-Script
+        path: .
+        custom_properties:
+          - key: spanner_instance_id
+            value: "asla-spanner-instance"
+          - key: spanner_database_id
+            value: "thelook-sec-db"
+          - key: bigquery_dataset_id
+            value: "asla_security_logs"
+          - key: live_logs_dataset_id
+            value: "asla_live_logs"
+          - key: data_agent_id
+            value: "asla-soc-analyst"
+          - key: argolis
+            value: "false"
+          - key: enable_iap
+            value: "false"
+    - type: gcp_user
+      id: user_0
+      permissions:
+        - project: project_0
+          roles:
+            - roles/viewer
+            - roles/logging.privateLogViewer
+            - roles/logging.viewAccessor
+            - roles/monitoring.alertPolicyEditor
+            - roles/monitoring.notificationChannelViewer
+            - roles/bigquery.dataViewer
+            - roles/bigquery.jobUser
+            - roles/bigquery.studioUser
+            - roles/geminidataanalytics.dataAgentUser
+            - roles/geminidataanalytics.dataAgentStatelessUser
+            - roles/cloudaicompanion.user
+            - roles/spanner.databaseReader
+            - roles/run.invoker
+  student_visible_outputs:
+    - label:
+        locales:
+          en: "TheLook Shopping Mall URL (UI 1)"
+      reference: project_0.startup_script.shopping_mall_url
+    - label:
+        locales:
+          en: "Red Team Attack Simulator URL (UI 2)"
+      reference: project_0.startup_script.attack_simulator_url
+    - label:
+        locales:
+          en: "BigQuery Historical Logs Dataset ID"
+      reference: project_0.startup_script.bigquery_dataset_id
+    - label:
+        locales:
+          en: "BigQuery Linked Live Logs Dataset ID"
+      reference: project_0.startup_script.live_logs_dataset_id
+    - label:
+        locales:
+          en: "Conversational Analytics Data Agent ID"
+      reference: project_0.startup_script.data_agent_id
+    - label:
+        locales:
+          en: "Cloud Spanner Instance ID"
+      reference: project_0.startup_script.spanner_instance_id
+    - label:
+        locales:
+          en: "Cloud Spanner Database ID"
+      reference: project_0.startup_script.spanner_database_id
+    - label:
+        locales:
+          en: "Alert Notification Channel Name"
+      reference: project_0.startup_script.alert_notification_channel_name
+    - label:
+        locales:
+          en: "Google Cloud Project ID"
+      reference: project_0.startup_script.gcp_project_id
+    - label:
+        locales:
+          en: "Google Cloud Region"
+      reference: project_0.startup_script.gcp_region

@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Red Team Attack Simulator | Agentic Security Log Analytics</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-slate-50 text-slate-900 min-h-screen flex flex-col">
+  <header class="border-b border-slate-200 bg-white/95 sticky top-0 z-20 shadow-sm">
+    <div class="max-w-7xl mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-4">
+      <div class="flex items-center gap-3">
+        <span class="px-2.5 py-1 rounded bg-red-600 text-white text-xs font-bold tracking-wider uppercase">UI 2</span>
+        <div>
+          <h1 id="sim-header-title" class="text-lg font-semibold text-slate-900">
+            Red Team Attack Simulator &amp; Telemetry Console
+          </h1>
+          <p id="sim-header-subtitle" class="text-xs text-slate-500">
+            Trigger SQLi, ATO &amp; IDOR Bursts and Verify Pub/Sub Alert Incidents
+          </p>
+        </div>
+      </div>
+      <nav class="flex flex-wrap items-center gap-2.5">
+        <a id="nav-shop-link" href="/shop" class="px-3 py-1.5 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 text-sm font-medium">
+          UI 1: Storefront (/shop)
+        </a>
+        <a id="nav-sim-link" href="/simulator" class="px-3 py-1.5 rounded-md bg-red-600 text-white text-sm font-medium">
+          UI 2: Attack Simulator (/simulator)
+        </a>
+        <button id="lang-toggle-btn" type="button" class="px-3 py-1.5 rounded-md bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 text-sm font-semibold">
+          &#127760; 한국어 (KO)
+        </button>
+        <button id="reset-demo-btn" type="button" class="px-3 py-1.5 rounded-md bg-amber-600 hover:bg-amber-500 text-white text-sm font-medium">
+          Reset Demo Data
+        </button>
+      </nav>
+    </div>
+  </header>
+
+  <div id="reset-progress-modal" class="hidden fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-labelledby="reset-confirm-heading">
+    <div class="w-full max-w-xl rounded-xl bg-white border border-slate-200 shadow-2xl p-6 space-y-4">
+      <div id="reset-confirm-panel" class="space-y-4">
+        <div>
+          <span id="reset-confirm-badge" class="inline-block px-2 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300 text-[11px] font-bold uppercase tracking-wider mb-1">
+            Confirm Demo Reset
+          </span>
+          <h2 id="reset-confirm-heading" class="text-base font-semibold text-slate-900">
+            Reset Cloud Spanner demo data and live telemetry?
+          </h2>
+          <p id="reset-confirm-desc" class="text-xs text-slate-600 mt-1.5 leading-relaxed">
+            This restores Cloud Spanner tables, clears stored Pub/Sub alert incidents, resets in-memory rate-limit counters, and clears the live telemetry buffer.
+          </p>
+        </div>
+        <div class="flex items-center justify-end gap-2.5 pt-2 border-t border-slate-200">
+          <button id="reset-cancel-btn" type="button" class="px-3.5 py-1.5 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 text-xs font-medium">
+            Cancel
+          </button>
+          <button id="reset-confirm-btn" type="button" class="px-3.5 py-1.5 rounded-md bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold">
+            Yes, Reset Demo Data
+          </button>
+        </div>
+      </div>
+      <div id="reset-running-panel" class="hidden space-y-3">
+        <div class="flex items-center justify-between">
+          <h2 id="reset-progress-title" class="text-base font-semibold text-slate-900">
+            Resetting Demo State...
+          </h2>
+          <span id="reset-progress-pct" class="font-mono text-sm font-bold text-amber-600">0%</span>
+        </div>
+        <div class="w-full h-3 rounded-full bg-slate-200 overflow-hidden">
+          <div id="reset-progress-bar" class="h-full bg-amber-500 transition-all duration-300" style="width: 0%"></div>
+        </div>
+        <p id="reset-progress-status" class="text-xs text-slate-600">
+          Restoring Spanner tables...
+        </p>
+      </div>
+    </div>
+  </div>
+
+  <main class="max-w-7xl mx-auto w-full px-4 py-6 space-y-6 flex-1">
+    <section class="rounded-xl bg-white border border-slate-200 p-4 shadow-xs flex flex-wrap items-center justify-between gap-4">
+      <div class="space-y-1">
+        <h2 id="alerts-banner-title" class="text-sm font-semibold text-slate-900">
+          Live Cloud Monitoring Alert Feed (Pub/Sub + Spanner)
+        </h2>
+        <p id="alerts-banner-subtitle" class="text-xs text-slate-600">
+          Pulls incidents from the Cloud Monitoring Pub/Sub channel and persists them in Cloud Spanner across restarts.
+        </p>
+      </div>
+      <div class="flex items-center gap-2">
+        <button id="refresh-alerts-btn" type="button" class="px-3 py-1.5 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold">
+          Pull Live Alerts
+        </button>
+        <button id="sim-mode-toggle-btn" type="button" class="px-3 py-1.5 rounded-md bg-red-50 border border-red-200 text-red-800 text-xs font-semibold">
+          Target Mode: vuln
+        </button>
+      </div>
+      <div id="alerts-feed-list" class="w-full pt-2 border-t border-slate-100 space-y-2 text-xs text-slate-500">
+        No active Cloud Monitoring incidents pulled yet.
+      </div>
+    </section>
+
+    <section class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div class="rounded-xl bg-white border border-slate-200 p-4 shadow-xs flex flex-col justify-between space-y-3">
+        <div>
+          <span class="px-2 py-0.5 rounded bg-red-100 text-red-800 text-[11px] font-bold uppercase">Scenario 1</span>
+          <h3 id="card-sqli-title" class="text-sm font-semibold text-slate-900 mt-1.5">
+            SQL Injection Burst
+          </h3>
+          <p id="card-sqli-desc" class="text-xs text-slate-600 mt-1">
+            Quote fuzzing (status.code=3), boolean tautology, INFORMATION_SCHEMA recon, and 7-column UNION ALL dump.
+          </p>
+        </div>
+        <button id="btn-launch-sqli" data-scenario="sqli" type="button" class="sim-launch-btn w-full px-3 py-2 rounded-md bg-red-600 hover:bg-red-700 text-white text-xs font-semibold">
+          Launch SQLi Burst
+        </button>
+      </div>
+
+      <div class="rounded-xl bg-white border border-slate-200 p-4 shadow-xs flex flex-col justify-between space-y-3">
+        <div>
+          <span class="px-2 py-0.5 rounded bg-amber-100 text-amber-800 text-[11px] font-bold uppercase">Scenario 2</span>
+          <h3 id="card-ato-title" class="text-sm font-semibold text-slate-900 mt-1.5">
+            Credential Stuffing &amp; ATO
+          </h3>
+          <p id="card-ato-desc" class="text-xs text-slate-600 mt-1">
+            25 rapid failed logins on VIP 3072 triggering CREDENTIAL_STUFFING_DETECTED, compromise, and DML profile update.
+          </p>
+        </div>
+        <button id="btn-launch-ato" data-scenario="ato" type="button" class="sim-launch-btn w-full px-3 py-2 rounded-md bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold">
+          Launch ATO Burst
+        </button>
+      </div>
+
+      <div class="rounded-xl bg-white border border-slate-200 p-4 shadow-xs flex flex-col justify-between space-y-3">
+        <div>
+          <span class="px-2 py-0.5 rounded bg-purple-100 text-purple-800 text-[11px] font-bold uppercase">Scenario 3</span>
+          <h3 id="card-idor-title" class="text-sm font-semibold text-slate-900 mt-1.5">
+            Broken Access Control &amp; IDOR
+          </h3>
+          <p id="card-idor-desc" class="text-xs text-slate-600 mt-1">
+            Authenticated shopper 1001 enumerates orders 90120..90135 and scrapes PII records for users 2048 and 3072.
+          </p>
+        </div>
+        <button id="btn-launch-idor" data-scenario="idor" type="button" class="sim-launch-btn w-full px-3 py-2 rounded-md bg-purple-600 hover:bg-purple-700 text-white text-xs font-semibold">
+          Launch IDOR Burst
+        </button>
+      </div>
+
+      <div class="rounded-xl bg-slate-900 text-white border border-slate-800 p-4 shadow-xs flex flex-col justify-between space-y-3">
+        <div>
+          <span class="px-2 py-0.5 rounded bg-blue-500/20 text-blue-200 text-[11px] font-bold uppercase">Full Chain</span>
+          <h3 id="card-all-title" class="text-sm font-semibold text-white mt-1.5">
+            Run Full Attack Chain
+          </h3>
+          <p id="card-all-desc" class="text-xs text-slate-300 mt-1">
+            Dispatches SQLi, ATO, and IDOR bursts sequentially to populate Logs Explorer and fire both LQL alerts.
+          </p>
+        </div>
+        <button id="btn-launch-all" data-scenario="all" type="button" class="sim-launch-btn w-full px-3 py-2 rounded-md bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold">
+          Run Full Chain
+        </button>
+      </div>
+    </section>
+
+    <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+      <section class="rounded-xl bg-white border border-slate-200 p-5 shadow-xs space-y-3">
+        <div class="flex items-center justify-between">
+          <h2 id="outbound-heading" class="text-base font-semibold text-slate-900">
+            Live Outbound HTTP &amp; Spanner SQL Report
+          </h2>
+          <span id="sim-status-badge" class="px-2 py-0.5 rounded bg-slate-100 text-slate-600 text-xs font-mono">
+            Idle
+          </span>
+        </div>
+        <div id="sim-output-panel" class="space-y-2 max-h-[460px] overflow-y-auto text-xs"></div>
+      </section>
+
+      <section class="rounded-xl bg-white border border-slate-200 p-5 shadow-xs space-y-3">
+        <div class="flex items-center justify-between">
+          <h2 id="telemetry-heading" class="text-base font-semibold text-slate-900">
+            Structured Security Telemetry Stream (stdout)
+          </h2>
+          <button id="refresh-telemetry-btn" type="button" class="px-2.5 py-1 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 text-xs font-medium">
+            Refresh
+          </button>
+        </div>
+        <pre id="telemetry-json-view" class="rounded-lg bg-slate-900 text-slate-100 p-3 text-[11px] font-mono max-h-[460px] overflow-auto">[]</pre>
+      </section>
+    </div>
+
+    <section class="rounded-xl bg-white border border-slate-200 p-5 shadow-xs space-y-3">
+      <h2 id="lql-heading" class="text-base font-semibold text-slate-900">
+        Reference Cloud Logging LQL Rules (Scenario 2)
+      </h2>
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div class="space-y-1.5">
+          <p class="text-xs font-semibold text-slate-700">
+            Alert #1: asla-webapp-ato-idor-alert
+          </p>
+          <pre id="lql-alert-1" class="rounded-lg bg-slate-100 border border-slate-200 p-3 text-[11px] font-mono overflow-x-auto"></pre>
+        </div>
+        <div class="space-y-1.5">
+          <p class="text-xs font-semibold text-slate-700">
+            Alert #2: asla-spanner-sqli-audit-alert
+          </p>
+          <pre id="lql-alert-2" class="rounded-lg bg-slate-100 border border-slate-200 p-3 text-[11px] font-mono overflow-x-auto"></pre>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="/static/simulator.js"></script>
+</body>
+</html>

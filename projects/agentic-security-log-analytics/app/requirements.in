@@ -1,0 +1,7 @@
+fastapi~=0.115
+google-cloud-bigquery~=3.29
+google-cloud-pubsub~=2.28
+google-cloud-spanner~=3.51
+httpx~=0.28
+pydantic~=2.10
+uvicorn~=0.34

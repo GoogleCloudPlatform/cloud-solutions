@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>TheLook Storefront | Agentic Security Log Analytics</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-slate-50 text-slate-900 min-h-screen flex flex-col">
+  <header class="border-b border-slate-200 bg-white/95 sticky top-0 z-20 shadow-sm">
+    <div class="max-w-7xl mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-4">
+      <div class="flex items-center gap-3">
+        <span class="px-2.5 py-1 rounded bg-blue-600 text-white text-xs font-bold tracking-wider uppercase">UI 1</span>
+        <div>
+          <h1 id="shop-header-title" class="text-lg font-semibold text-slate-900">
+            TheLook E-Commerce Storefront
+          </h1>
+          <p id="shop-header-subtitle" class="text-xs text-slate-500">
+            Cloud Spanner (thelook-sec-db) &amp; Live Security Telemetry
+          </p>
+        </div>
+      </div>
+      <nav class="flex flex-wrap items-center gap-2.5">
+        <a id="nav-shop-link" href="/shop" class="px-3 py-1.5 rounded-md bg-blue-600 text-white text-sm font-medium">
+          UI 1: Storefront (/shop)
+        </a>
+        <a id="nav-sim-link" href="/simulator" class="px-3 py-1.5 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 text-sm font-medium">
+          UI 2: Attack Simulator (/simulator)
+        </a>
+        <button id="lang-toggle-btn" type="button" class="px-3 py-1.5 rounded-md bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 text-sm font-semibold">
+          &#127760; 한국어 (KO)
+        </button>
+        <button id="reset-demo-btn" type="button" class="px-3 py-1.5 rounded-md bg-amber-600 hover:bg-amber-500 text-white text-sm font-medium">
+          Reset Demo Data
+        </button>
+      </nav>
+    </div>
+  </header>
+
+  <div id="reset-progress-modal" class="hidden fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-labelledby="reset-confirm-heading">
+    <div class="w-full max-w-xl rounded-xl bg-white border border-slate-200 shadow-2xl p-6 space-y-4">
+      <div id="reset-confirm-panel" class="space-y-4">
+        <div>
+          <span id="reset-confirm-badge" class="inline-block px-2 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300 text-[11px] font-bold uppercase tracking-wider mb-1">
+            Confirm Demo Reset
+          </span>
+          <h2 id="reset-confirm-heading" class="text-base font-semibold text-slate-900">
+            Reset Cloud Spanner demo data and live telemetry?
+          </h2>
+          <p id="reset-confirm-desc" class="text-xs text-slate-600 mt-1.5 leading-relaxed">
+            This restores Cloud Spanner users (including VIP user 3072), products, and orders (90100..90160), deletes synced alert incidents, and clears in-memory rate-limit counters and live telemetry previews.
+          </p>
+        </div>
+        <div class="flex items-center justify-end gap-2.5 pt-2 border-t border-slate-200">
+          <button id="reset-cancel-btn" type="button" class="px-3.5 py-1.5 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 text-xs font-medium">
+            Cancel
+          </button>
+          <button id="reset-confirm-btn" type="button" class="px-3.5 py-1.5 rounded-md bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold">
+            Yes, Reset Demo Data
+          </button>
+        </div>
+      </div>
+      <div id="reset-running-panel" class="hidden space-y-3">
+        <div class="flex items-center justify-between">
+          <h2 id="reset-progress-title" class="text-base font-semibold text-slate-900">
+            Resetting Demo State...
+          </h2>
+          <span id="reset-progress-pct" class="font-mono text-sm font-bold text-amber-600">0%</span>
+        </div>
+        <div class="w-full h-3 rounded-full bg-slate-200 overflow-hidden">
+          <div id="reset-progress-bar" class="h-full bg-amber-500 transition-all duration-300" style="width: 0%"></div>
+        </div>
+        <p id="reset-progress-status" class="text-xs text-slate-600">
+          Restoring Spanner tables...
+        </p>
+      </div>
+    </div>
+  </div>
+
+  <main class="max-w-7xl mx-auto w-full px-4 py-6 space-y-6 flex-1">
+    <section class="rounded-xl bg-white border border-slate-200 p-4 shadow-xs flex flex-wrap items-center justify-between gap-4">
+      <div class="space-y-1">
+        <h2 id="mode-banner-title" class="text-sm font-semibold text-slate-900">
+          Security Posture Mode
+        </h2>
+        <p id="mode-banner-desc" class="text-xs text-slate-600">
+          Vulnerable Mode demonstrates live SQLi, ATO, and IDOR telemetry; Hardened Mode enforces parameterized SQL, ownership checks, and login rate limits.
+        </p>
+      </div>
+      <div class="flex items-center gap-2">
+        <button id="mode-vuln-btn" type="button" class="px-3 py-1.5 rounded-md bg-red-600 text-white text-xs font-semibold">
+          Vulnerable Mode (vuln)
+        </button>
+        <button id="mode-safe-btn" type="button" class="px-3 py-1.5 rounded-md bg-slate-100 text-slate-700 border border-slate-300 text-xs font-semibold">
+          Hardened Mode (safe)
+        </button>
+      </div>
+    </section>
+
+    <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+      <div class="lg:col-span-8 space-y-6">
+        <section class="rounded-xl bg-white border border-slate-200 p-5 shadow-xs space-y-4">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h2 id="search-heading" class="text-base font-semibold text-slate-900">
+              1. Product Catalog &amp; Cloud Spanner Search
+            </h2>
+            <span id="search-count-badge" class="px-2 py-0.5 rounded bg-slate-100 text-slate-600 text-xs font-mono">
+              0 items
+            </span>
+          </div>
+          <form id="search-form" class="flex gap-2">
+            <input id="search-input" type="text" placeholder="Search products (e.g. jacket, shoes)..." class="flex-1 rounded-md border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
+            <button id="search-submit-btn" type="submit" class="px-4 py-2 rounded-md bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium">
+              Search
+            </button>
+          </form>
+          <div id="search-sql-box" class="hidden rounded-lg bg-slate-900 text-emerald-300 p-3 text-xs font-mono overflow-x-auto"></div>
+          <div id="search-error-box" class="hidden rounded-lg bg-red-50 border border-red-200 text-red-800 p-3 text-xs"></div>
+          <div id="products-grid" class="grid grid-cols-1 sm:grid-cols-2 gap-4"></div>
+        </section>
+
+        <section class="rounded-xl bg-white border border-slate-200 p-5 shadow-xs space-y-4">
+          <h2 id="orders-heading" class="text-base font-semibold text-slate-900">
+            2. Customer Orders &amp; Direct IDOR Probe
+          </h2>
+          <div id="persona-orders-list" class="space-y-2.5"></div>
+          <div class="pt-3 border-t border-slate-200 flex flex-wrap items-center gap-2">
+            <label id="idor-label" for="idor-order-input" class="text-xs font-medium text-slate-700">
+              Fetch any Order ID (/api/orders/{id}):
+            </label>
+            <input id="idor-order-input" type="number" value="90120" class="w-28 rounded-md border border-slate-300 px-2.5 py-1 text-xs font-mono">
+            <button id="idor-fetch-btn" type="button" class="px-3 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-white text-xs font-medium">
+              Inspect Order
+            </button>
+          </div>
+          <pre id="idor-result-box" class="hidden rounded-lg bg-slate-100 border border-slate-200 p-3 text-xs font-mono overflow-x-auto"></pre>
+        </section>
+      </div>
+
+      <aside class="lg:col-span-4 space-y-6">
+        <section class="rounded-xl bg-white border border-slate-200 p-5 shadow-xs space-y-4">
+          <h2 id="persona-heading" class="text-base font-semibold text-slate-900">
+            3. Active Customer Persona
+          </h2>
+          <div id="persona-buttons" class="space-y-2"></div>
+          <div id="active-persona-card" class="rounded-lg bg-slate-50 border border-slate-200 p-3 text-xs space-y-1"></div>
+        </section>
+
+        <section class="rounded-xl bg-white border border-slate-200 p-5 shadow-xs space-y-3">
+          <h2 id="login-heading" class="text-base font-semibold text-slate-900">
+            4. Sign In (/api/auth/login)
+          </h2>
+          <form id="login-form" class="space-y-2.5">
+            <input id="login-email" type="email" placeholder="Email" class="w-full rounded-md border border-slate-300 px-3 py-1.5 text-xs">
+            <input id="login-password" type="password" placeholder="Password" class="w-full rounded-md border border-slate-300 px-3 py-1.5 text-xs">
+            <button id="login-submit-btn" type="submit" class="w-full px-3 py-2 rounded-md bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold">
+              Authenticate
+            </button>
+          </form>
+          <div id="login-result" class="hidden rounded-md p-2.5 text-xs"></div>
+        </section>
+
+        <section class="rounded-xl bg-white border border-slate-200 p-5 shadow-xs space-y-3">
+          <h2 id="profile-heading" class="text-base font-semibold text-slate-900">
+            5. Account Profile (/api/account/profile)
+          </h2>
+          <form id="profile-form" class="space-y-2.5">
+            <input id="profile-email" type="email" placeholder="New email" class="w-full rounded-md border border-slate-300 px-3 py-1.5 text-xs">
+            <input id="profile-address" type="text" placeholder="New shipping address" class="w-full rounded-md border border-slate-300 px-3 py-1.5 text-xs">
+            <button id="profile-submit-btn" type="submit" class="w-full px-3 py-2 rounded-md bg-slate-800 hover:bg-slate-700 text-white text-xs font-semibold">
+              Update Profile in Spanner
+            </button>
+          </form>
+          <div id="profile-result" class="hidden rounded-md p-2.5 text-xs"></div>
+        </section>
+      </aside>
+    </div>
+  </main>
+
+  <script src="/static/shop.js"></script>
+</body>
+</html>

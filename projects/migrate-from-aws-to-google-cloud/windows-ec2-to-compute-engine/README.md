@@ -61,8 +61,8 @@ shows the EC2 boots followed by the Compute Engine boots.
 
 After cut-over, the `scripts/post_migration.ps1` startup script removes the AWS
 agents, activates Windows against Google's Windows Key Management Service (KMS)
-server (`kms.windows.googlecloud.com`), syncs time with the metadata server,
-and turns automatic Windows updates back on.
+server (`kms.windows.googlecloud.com`), syncs time with the metadata server, and
+turns automatic Windows updates back on.
 
 ## Before you begin
 
@@ -310,9 +310,8 @@ Windows.
     ```
 
     The apply prints deprecation warnings from the pinned Cloud Foundation
-    Fabric modules, such as `enable_logging` and `md5_authentication_keys`.
-    They don't affect the resources that Terraform creates, so you can ignore
-    them.
+    Fabric modules, such as `enable_logging` and `md5_authentication_keys`. They
+    don't affect the resources that Terraform creates, so you can ignore them.
 
 1.  Save the load balancer IP to `temp/demo.env`:
 
@@ -327,9 +326,8 @@ Discover the EC2 instance directly through the AWS API, generate primary (`N4`)
 and fallback (`N2`) TCO reports, and define a capacity fallback order.
 
 1.  In the Google Cloud console, go to the
-    [Migration Center](https://console.cloud.google.com/migration/overview)
-    page and activate Migration Center:
-
+    [Migration Center](https://console.cloud.google.com/migration/overview) page
+    and activate Migration Center:
     1.  If prompted, click **Enable APIs**.
     1.  In the **Region** list, select `us-central1`. You can't change the
         region later.
@@ -371,9 +369,9 @@ and fallback (`N2`) TCO reports, and define a capacity fallback order.
 
 1.  Migration Center runs the discovery as a Cloud Run job. In the Google Cloud
     console, go to [Cloud Run jobs](https://console.cloud.google.com/run/jobs)
-    and wait for the job's execution to succeed. Then go to
-    **Migration Center** > **Assets**, click **Refresh**, and confirm that
-    `vm-demo-vm` appears with a Windows Server 2025 operating system.
+    and wait for the job's execution to succeed. Then go to **Migration
+    Center** > **Assets**, click **Refresh**, and confirm that `vm-demo-vm`
+    appears with a Windows Server 2025 operating system.
 
 1.  Delete the discovery access key and the secret version, which you don't need
     after the discovery:
@@ -400,13 +398,11 @@ and fallback (`N2`) TCO reports, and define a capacity fallback order.
     | **Storage configuration** > **Disk type** | **Hyperdisk Balanced** only                  | **Balanced persistent disk** only            |
 
 1.  Group the discovered instance:
-
     1.  Go to **Groups** (under **Discovery**) and click **Create group**.
     1.  Enter `vm-demo-group` for **Name** and click **Next**.
     1.  Select `vm-demo-vm` and click **Create**.
 
 1.  Generate the primary and fallback TCO reports:
-
     1.  Go to **Create reports** and click **TCO and detailed pricing reports**.
     1.  Enter `vm-demo-tco` for **Name** and click **Next**.
     1.  Select `vm-demo-group` and click **Next**.
@@ -483,8 +479,8 @@ external Application Load Balancer with Google Cloud Armor (100% weight to AWS,
       --project="${GOOGLE_CLOUD_PROJECT_ID}"
     ```
 
-    If you run this step again, the `create` command fails with an `already
-    exists` error, which is safe to ignore.
+    If you run this step again, the `create` command fails with an
+    `already exists` error, which is safe to ignore.
 
 1.  Set `ssl_certificate_name` and apply `terraform/gcp`:
 
@@ -624,7 +620,6 @@ clone.
 
 1.  In **Target details**, configure the tabs in order (selecting **Project**
     and **Zone** in **General** unlocks the fields on the remaining tabs):
-
     1.  **General**:
         - **Instance name**: `vm-demo-clone`
         - **Project**: Select your project (`${GOOGLE_CLOUD_PROJECT_ID}`)
@@ -653,9 +648,9 @@ clone.
               (**Migrated VM**)
             - **Disk type**: `Hyperdisk Balanced`
             - Under **Encryption**, turn on:
-              - **Secure boot**
-              - **vTPM**
-              - **Integrity monitoring** (available after enabling **vTPM**)
+                - **Secure boot**
+                - **vTPM**
+                - **Integrity monitoring** (available after enabling **vTPM**)
 
     1.  Leave **Sole tenancy** and **Replication policy** at their defaults.
 
