@@ -1,0 +1,291 @@
+{
+  "displayName": "GKE Cross-Generation Fallback & Storage Observability (__CLUSTER_NAME__)",
+  "mosaicLayout": {
+    "columns": 48,
+    "tiles": [
+      {
+        "xPos": 0,
+        "yPos": 0,
+        "width": 24,
+        "height": 16,
+        "widget": {
+          "title": "Active Cluster Nodes by Machine Type",
+          "xyChart": {
+            "dataSets": [
+              {
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type=\"compute.googleapis.com/instance/uptime\" resource.type=\"gce_instance\" metadata.user_labels.\"goog-k8s-cluster-name\"=\"__CLUSTER_NAME__\"",
+                    "aggregation": {
+                      "alignmentPeriod": "60s",
+                      "perSeriesAligner": "ALIGN_RATE",
+                      "crossSeriesReducer": "REDUCE_COUNT",
+                      "groupByFields": [
+                        "metadata.system_labels.\"machine_type\""
+                      ]
+                    }
+                  }
+                },
+                "plotType": "STACKED_BAR",
+                "minAlignmentPeriod": "60s",
+                "targetAxis": "Y1",
+                "legendTemplate": "${metadata.system_labels\\.machine_type}"
+              }
+            ],
+            "chartOptions": {
+              "mode": "COLOR"
+            },
+            "yAxis": {
+              "label": "Nodes",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 24,
+        "yPos": 0,
+        "width": 24,
+        "height": 16,
+        "widget": {
+          "title": "Node Startup and Pod First-Ready Latency (p95)",
+          "xyChart": {
+            "dataSets": [
+              {
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type=\"kubernetes.io/node/latencies/startup\" resource.type=\"k8s_node\" resource.label.\"cluster_name\"=\"__CLUSTER_NAME__\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_MAX",
+                      "crossSeriesReducer": "REDUCE_PERCENTILE_95"
+                    }
+                  }
+                },
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "targetAxis": "Y1",
+                "legendTemplate": "Node startup p95"
+              },
+              {
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type=\"kubernetes.io/pod/latencies/pod_first_ready\" resource.type=\"k8s_pod\" resource.label.\"cluster_name\"=\"__CLUSTER_NAME__\"",
+                    "aggregation": {
+                      "alignmentPeriod": "300s",
+                      "perSeriesAligner": "ALIGN_MAX",
+                      "crossSeriesReducer": "REDUCE_PERCENTILE_95"
+                    }
+                  }
+                },
+                "plotType": "LINE",
+                "minAlignmentPeriod": "300s",
+                "targetAxis": "Y1",
+                "legendTemplate": "Pod first-ready p95"
+              }
+            ],
+            "chartOptions": {
+              "mode": "COLOR"
+            },
+            "yAxis": {
+              "label": "Seconds",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 0,
+        "yPos": 16,
+        "width": 24,
+        "height": 16,
+        "widget": {
+          "title": "Disk Write and Read IOPS by Storage Type",
+          "xyChart": {
+            "dataSets": [
+              {
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type=\"compute.googleapis.com/instance/disk/write_ops_count\" resource.type=\"gce_instance\" metadata.user_labels.\"goog-k8s-cluster-name\"=\"__CLUSTER_NAME__\"",
+                    "aggregation": {
+                      "alignmentPeriod": "60s",
+                      "perSeriesAligner": "ALIGN_RATE",
+                      "crossSeriesReducer": "REDUCE_SUM",
+                      "groupByFields": [
+                        "metric.label.\"storage_type\""
+                      ]
+                    }
+                  }
+                },
+                "plotType": "LINE",
+                "minAlignmentPeriod": "60s",
+                "targetAxis": "Y1",
+                "legendTemplate": "Write IOPS (${metric.labels.storage_type})"
+              },
+              {
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type=\"compute.googleapis.com/instance/disk/read_ops_count\" resource.type=\"gce_instance\" metadata.user_labels.\"goog-k8s-cluster-name\"=\"__CLUSTER_NAME__\"",
+                    "aggregation": {
+                      "alignmentPeriod": "60s",
+                      "perSeriesAligner": "ALIGN_RATE",
+                      "crossSeriesReducer": "REDUCE_SUM",
+                      "groupByFields": [
+                        "metric.label.\"storage_type\""
+                      ]
+                    }
+                  }
+                },
+                "plotType": "LINE",
+                "minAlignmentPeriod": "60s",
+                "targetAxis": "Y1",
+                "legendTemplate": "Read IOPS (${metric.labels.storage_type})"
+              }
+            ],
+            "chartOptions": {
+              "mode": "COLOR"
+            },
+            "yAxis": {
+              "label": "Ops/s",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 24,
+        "yPos": 16,
+        "width": 24,
+        "height": 16,
+        "widget": {
+          "title": "Disk Write Throughput by Storage Type",
+          "xyChart": {
+            "dataSets": [
+              {
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type=\"compute.googleapis.com/instance/disk/write_bytes_count\" resource.type=\"gce_instance\" metadata.user_labels.\"goog-k8s-cluster-name\"=\"__CLUSTER_NAME__\"",
+                    "aggregation": {
+                      "alignmentPeriod": "60s",
+                      "perSeriesAligner": "ALIGN_RATE",
+                      "crossSeriesReducer": "REDUCE_SUM",
+                      "groupByFields": [
+                        "metric.label.\"storage_type\""
+                      ]
+                    }
+                  }
+                },
+                "plotType": "LINE",
+                "minAlignmentPeriod": "60s",
+                "targetAxis": "Y1",
+                "legendTemplate": "Write throughput (${metric.labels.storage_type})"
+              }
+            ],
+            "chartOptions": {
+              "mode": "COLOR"
+            },
+            "yAxis": {
+              "label": "Bytes/s",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 0,
+        "yPos": 32,
+        "width": 24,
+        "height": 16,
+        "widget": {
+          "title": "Pending Pods per ComputeClass (GKE 1.37+)",
+          "xyChart": {
+            "dataSets": [
+              {
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type=\"kubernetes.io/autoscaler/cluster_pending_pods_per_ccc\" resource.type=\"k8s_entity\" resource.label.\"cluster_name\"=\"__CLUSTER_NAME__\" resource.label.\"entity_type\"=\"ComputeClass\"",
+                    "aggregation": {
+                      "alignmentPeriod": "60s",
+                      "perSeriesAligner": "ALIGN_MAX",
+                      "crossSeriesReducer": "REDUCE_SUM",
+                      "groupByFields": [
+                        "resource.label.\"entity_name\"",
+                        "metric.label.\"reason\""
+                      ]
+                    }
+                  }
+                },
+                "plotType": "STACKED_BAR",
+                "minAlignmentPeriod": "60s",
+                "targetAxis": "Y1",
+                "legendTemplate": "${resource.labels.entity_name} (${metric.labels.reason})"
+              }
+            ],
+            "chartOptions": {
+              "mode": "COLOR"
+            },
+            "yAxis": {
+              "label": "Pods",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 24,
+        "yPos": 32,
+        "width": 24,
+        "height": 16,
+        "widget": {
+          "title": "Failed Node Provisioning per ComputeClass (GKE 1.37+)",
+          "xyChart": {
+            "dataSets": [
+              {
+                "timeSeriesQuery": {
+                  "timeSeriesFilter": {
+                    "filter": "metric.type=\"kubernetes.io/autoscaler/cluster_node_provisioning_failed_attempts_count_per_ccc\" resource.type=\"k8s_entity\" resource.label.\"cluster_name\"=\"__CLUSTER_NAME__\" resource.label.\"entity_type\"=\"ComputeClass\"",
+                    "aggregation": {
+                      "alignmentPeriod": "60s",
+                      "perSeriesAligner": "ALIGN_SUM",
+                      "crossSeriesReducer": "REDUCE_SUM",
+                      "groupByFields": [
+                        "resource.label.\"entity_name\"",
+                        "metric.label.\"reason\""
+                      ]
+                    }
+                  }
+                },
+                "plotType": "STACKED_BAR",
+                "minAlignmentPeriod": "60s",
+                "targetAxis": "Y1",
+                "legendTemplate": "${resource.labels.entity_name} (${metric.labels.reason})"
+              }
+            ],
+            "chartOptions": {
+              "mode": "COLOR"
+            },
+            "yAxis": {
+              "label": "Failed attempts",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 0,
+        "yPos": 48,
+        "width": 48,
+        "height": 18,
+        "widget": {
+          "title": "Cluster Autoscaler Visibility and NotTriggerScaleUp Logs",
+          "logsPanel": {
+            "resourceNames": [
+              "projects/__PROJECT_ID__"
+            ],
+            "filter": "resource.labels.cluster_name=\"__CLUSTER_NAME__\" AND ((log_id(\"container.googleapis.com/cluster-autoscaler-visibility\") AND (jsonPayload.decision.scaleUp:* OR jsonPayload.noDecisionStatus.noScaleUp:*)) OR (log_id(\"events\") AND jsonPayload.reason=\"NotTriggerScaleUp\"))"
+          }
+        }
+      }
+    ]
+  }
+}

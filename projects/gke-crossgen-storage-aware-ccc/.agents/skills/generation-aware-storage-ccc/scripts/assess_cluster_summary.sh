@@ -52,6 +52,18 @@ output_json() {
     cluster_name="current-cluster"
   fi
 
+  local project_id="${ctx_project}"
+  if [[ -z "${project_id}" ]] && command -v gcloud &>/dev/null; then
+    # Ignore gcloud config errors when no default project is configured.
+    project_id=$(gcloud config get-value project 2>/dev/null || echo "")
+    if [[ "${project_id}" == "(unset)" ]]; then
+      project_id=""
+    fi
+  fi
+  if [[ -z "${project_id}" ]]; then
+    project_id="unknown"
+  fi
+
   # Collect node architectures & machine families (with timeout protection)
   local node_summary
   node_summary=$(kubectl get nodes --request-timeout=5s -o jsonpath='{range .items[*]}{.metadata.labels.node\.kubernetes\.io/instance-type}{" "}{.metadata.labels.cloud\.google\.com/machine-family}{"\n"}{end}' 2>/dev/null | sort | uniq -c || echo "none")
@@ -86,24 +98,45 @@ output_json() {
     target_region="${BASH_REMATCH[1]}"
   fi
 
-  # Detect cluster operating mode: autopilot vs standard
+  # Detect cluster operating mode (autopilot vs standard) and control plane version
   local cluster_mode="unknown"
+  local cluster_version="unknown"
   if [[ "${cluster_name}" != "current-cluster" && -n "${target_location}" ]] && command -v gcloud &>/dev/null; then
-    local describe_args=("${cluster_name}" "--location=${target_location}" "--format=value(autopilot.enabled)")
+    local describe_args=("${cluster_name}" "--location=${target_location}" "--format=json(autopilot.enabled,currentMasterVersion)")
     if [[ -n "${ctx_project}" ]]; then
       describe_args+=("--project=${ctx_project}")
     fi
-    local autopilot_flag
-    if autopilot_flag=$(gcloud container clusters describe "${describe_args[@]}" 2>/dev/null); then
+    local cluster_meta=""
+    # Ignore gcloud describe errors (for example, restricted IAM or non-GKE context)
+    # and fall back to Kubernetes API detection below.
+    cluster_meta=$(gcloud container clusters describe "${describe_args[@]}" 2>/dev/null || echo "")
+    if [[ -n "${cluster_meta}" ]]; then
+      local autopilot_flag
+      autopilot_flag=$(echo "${cluster_meta}" | jq -r '.autopilot.enabled // false' 2>/dev/null || echo "")
       if [[ "${autopilot_flag,,}" == "true" ]]; then
         cluster_mode="autopilot"
-      else
+      elif [[ "${autopilot_flag,,}" == "false" ]]; then
         cluster_mode="standard"
+      fi
+      local master_version
+      master_version=$(echo "${cluster_meta}" | jq -r '.currentMasterVersion // empty' 2>/dev/null || echo "")
+      if [[ -n "${master_version}" ]]; then
+        cluster_version="${master_version}"
       fi
     fi
   fi
 
-  # Fallback detection via GKE Autopilot Warden webhook if gcloud describe failed.
+  # Fallback version detection from the Kubernetes API server if gcloud describe
+  # did not return currentMasterVersion.
+  if [[ "${cluster_version}" == "unknown" ]]; then
+    local server_version
+    server_version=$(kubectl version -o json --request-timeout=5s 2>/dev/null | jq -r '.serverVersion.gitVersion // empty' 2>/dev/null || echo "")
+    if [[ -n "${server_version}" ]]; then
+      cluster_version="${server_version#v}"
+    fi
+  fi
+
+  # Fallback detection using GKE Autopilot Warden webhook if gcloud describe failed.
   # Leave cluster_mode as "unknown" otherwise so the skill prompts instead of
   # misclassifying an Autopilot cluster as Standard.
   if [[ "${cluster_mode}" == "unknown" ]]; then
@@ -209,7 +242,9 @@ output_json() {
   cat <<EOF
 {
   "cluster": "${cluster_name}",
+  "project": "${project_id}",
   "clusterMode": "${cluster_mode}",
+  "clusterVersion": "${cluster_version}",
   "region": "${target_region:-unknown}",
   "sampleZone": "${sample_zone:-unknown}",
   "nodes": $(echo "${node_summary}" | jq -R -s -c 'split("\n") | map(select(length > 0))'),

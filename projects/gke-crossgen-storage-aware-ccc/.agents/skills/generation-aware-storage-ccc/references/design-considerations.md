@@ -23,12 +23,12 @@ generation-aware GKE compute and storage provisioning.
   (`hyperdisk-balanced`). Never configure `pd-balanced`, `pd-ssd`, or
   `pd-standard` on Gen 4 priorities in any cluster mode.
 - **Gen 2 Architecture (`n2`, `n2d`, `c2`, `c2d`, `m2`, `e2`)**: Defaults to
-  Persistent Disk (`pd-balanced`). GKE supply conservation admission webhooks
-  actively reject Hyperdisk boot disks on Gen 2 machines.
+  Persistent Disk (`pd-balanced`). Compute Engine and GKE admission validation
+  reject Hyperdisk boot disks on Gen 2 machines.
 - **CRD Field Contract (`cloud.google.com/v1` `ComputeClass`)**: Follow the
   official
   [GKE ComputeClass CRD reference](https://docs.cloud.google.com/kubernetes-engine/docs/reference/crds/computeclass)
-  (or inspect live cluster definitions via `kubectl explain computeclass.spec`).
+  (or inspect live cluster definitions using `kubectl explain computeclass.spec`).
   Configure boot disk type with the flat field
   `spec.priorities[].storage.bootDiskType` (never nested
   `storage.bootDisk.diskType`), and configure image streaming under
@@ -58,28 +58,51 @@ generation-aware GKE compute and storage provisioning.
   target node generation, preventing `ContainerCreating` hangs and zone-mismatch
   deadlocks.
 
-### Avoiding SAN Single Point of Failure (SAN SPOF)
+### Avoid correlated quota and zonal storage failure domains
 
-- Do not configure `pd-balanced` as a resilient fallback for `pd-ssd` during
-  zonal storage incidents. Both share the underlying SAN infrastructure.
-  Hyperdisk decouples storage throughput and provides architectural
-  independence.
+- Do not rely on `pd-balanced` as a quota or resilience fallback for `pd-ssd`.
+  Both disk types draw from the same regional `SSD-TOTAL-GB` quota pool and
+  share the same zonal failure domain.
+- Pre-provision separate regional capacity quota headroom (`HDB-TOTAL-GB` and
+  `SSD-TOTAL-GB`) and zonal performance quota headroom
+  (`HDB-TOTAL-IOPS-per-project-zone` and
+  `HDB-TOTAL-THROUGHPUT-per-project-zone`) before scale-out.
+- Use multi-zone application replication (or
+  `hyperdisk-balanced-high-availability` within a Hyperdisk-only ladder) for
+  zonal storage resilience.
 
 ## 2. Cost Optimization
 
 ### Decoupling IOPS from Raw Storage Capacity
 
 - On legacy Persistent Disk, provisioned IOPS scales strictly with capacity
-  (e.g., a 10 GiB disk yields only ~60 IOPS, prompting over-provisioning).
-- Hyperdisk Balanced allows decoupling IOPS and throughput from volume size. Use
-  `VolumeAttributesClass` to declare required IOPS independently of disk
-  gigabytes, reducing idle storage cost by 30% to 45%.
+  (for example, a 10 GiB disk yields only ~6 IOPS/GiB on `pd-balanced`,
+  prompting disk size over-provisioning).
+- Hyperdisk Balanced includes a free baseline of 3,000 IOPS and 140 MiB/s per
+  volume and bills additional IOPS and throughput independently of GiB
+  capacity (within `MAX(140, IOPS / 256)` to `MIN(2,400, IOPS / 4)` MiB/s),
+  using `VolumeAttributesClass` to match workload targets without capacity bloat.
+- Hyperdisk charges continue while volumes remain detached, so clean up
+  detached fallback PVCs and temporary CSI snapshots (`CLEANUP_SNAPSHOT=true` in
+  automated loops).
 
-### Automated Capacity Rebalancing
+### Workload-aware capacity rebalancing (stateless vs. stateful)
 
-- Enable `activeMigration: optimizeRulePriority: true` on all ComputeClasses.
-  This ensures workloads do not stay stranded indefinitely on expensive or
-  legacy fallback instances once regional inventory recovers.
+- **Stateless `ComputeClass` resources:** Enable
+  `activeMigration.optimizeRulePriority: true` so Cluster Autoscaler drains
+  fallback nodes and promotes pods back to preferred tiers when inventory
+  recovers.
+- **Stateful `ComputeClass` resources:** Omit `activeMigration` or set
+  `optimizeRulePriority: false`. `activeMigration` performs no application-level
+  health checks (such as replication lag or consensus quorum), stalls on
+  restrictive `PodDisruptionBudget` rules, and cannot attach bound `pd-balanced`
+  PVCs to Gen 4 nodes (emitting recurring `NotTriggerScaleUp` events).
+- **Scheduled Day-2 stateful promotion:** Pair stateful `ComputeClass`
+  resources with an in-cluster Day-2 Rebalancer CronJob that verifies
+  `PodDisruptionBudget` headroom (`disruptionsAllowed >= 1`) and application
+  health hooks, skips CSI snapshots on same-storage, same-zone moves (`n4` to
+  `c4` on `hyperdisk-balanced`), and uses CSI `VolumeSnapshot` hydration across
+  disk families (`pd-balanced` on `n2` to `hyperdisk-balanced` on `c4`/`n4`).
 
 ### Ephemeral Local SSD Scratch Spillover
 
@@ -91,17 +114,29 @@ generation-aware GKE compute and storage provisioning.
 
 ### Uniform Customer-Managed Encryption Keys (CMEK)
 
-- Maintain uniform Cloud KMS encryption key policies across Persistent Disk and
-  Hyperdisk volumes using `parameters.disk-encryption-kms-key` in the dynamic
-  `StorageClass` (`pd.csi.storage.gke.io`) and optional
-  `spec.priorities[].storage.bootDiskKMSKey` on `ComputeClass` priorities for
-  node boot disks.
+- Boot-disk CMEK (`spec.priorities[].storage.bootDiskKMSKey`) cannot be enabled
+  or modified on an existing GKE node pool after creation. Configure
+  `bootDiskKMSKey` on every priority rule and `parameters.disk-encryption-kms-key`
+  on the dynamic `StorageClass` (`pd.csi.storage.gke.io`) before Day-0
+  deployment.
+- Grant the Compute Engine Service Agent
+  `roles/cloudkms.cryptoKeyEncrypterDecrypter` on the Cloud KMS key so Persistent
+  Disk, Hyperdisk, and CSI `VolumeSnapshot` hydration succeed across zones and
+  generations.
 
-### Custom VM Shape & Catalog-Driven Memory Sizing
+### Declarative shape and scale-out governance
 
-- Avoid non-standard memory-to-vCPU ratios on custom machine shapes.
-  Non-standard configurations trigger Compute Engine Error 400 volume attachment
-  rejections on allowlisted Gen 2 nodes.
+- Prevent unauthorized cross-generation sprawl by setting
+  `whenUnsatisfiable: DoNotScaleUp` on `ComputeClass` ladders paired with a
+  Compute Engine custom organization policy constraint on
+  `compute.googleapis.com/Instance` using a CEL condition on
+  `resource.machineType`.
+
+### Custom VM shape, catalog sizing, and reservation parity
+
+- Adhere strictly to series-specific custom VM shape rules to avoid Compute
+  Engine provisioning errors: C4 does not support custom shapes, N4 supports
+  2–8 GB/vCPU, and N2/E2 support 0.5–8 GB/vCPU.
 - Never assume all Compute Engine `-standard` machine families provide
   `4 GiB/vCPU`. For example, `c4-standard-4` and `c4d-standard-4` provide
   `15 GiB` (`15360 MiB`), and `c4-standard-2` provides `7 GiB` (`7168 MiB`).
@@ -111,10 +146,19 @@ generation-aware GKE compute and storage provisioning.
   `gcloud compute machine-types list`/`describe` and
   `gcloud compute reservations list` JSON (using `jq` queries against the cached
   catalog files) before running server-side dry-run validation.
-- Match Compute Engine reservation `specificReservationRequired` to
-  `ComputeClass` `reservations.affinity`: use `Specific` only with
-  `specificReservationRequired: true`, and use `AnyThenFail` or
-  `AnyBestEffort` with `specificReservationRequired: false`.
+- Match Compute Engine reservation `specificReservationRequired` and cluster
+  version to `ComputeClass` `reservations.affinity`:
+    - Use `Specific` only with `specificReservationRequired: true`.
+    - Use `AnyThenFail` (GKE `1.36.0-gke.3204000` or later) with
+      `specificReservationRequired: false` to cascade directly to the next
+      priority rule when reservations are exhausted.
+    - Use `AnyBestEffort` only when same-tier unreserved on-demand fallback is
+      desired before advancing down the ladder.
+    - Omit `reservations` on Spot priority tiers (`spot: true`) because Spot VMs
+      cannot consume reservations.
+- **Reservation discovery lag:** GKE Cluster Autoscaler caches Compute Engine
+  reservation metadata and can take up to 1 hour to discover a newly created
+  reservation. Create reservations at least 1 hour before workload cutover.
 
 ## 4. Performance Optimization
 
@@ -128,8 +172,17 @@ generation-aware GKE compute and storage provisioning.
   Kubernetes `VolumeAttributesClass` (VAC) to modify performance attributes on
   already-bound Hyperdisk PVCs (`pd.csi.storage.gke.io`). The CSI driver
   modifies performance live without requiring pod restarts or unmounting the
-  filesystem. Note that `volumeAttributesClassName` must be applied to bound
-  claims to avoid initial creation parameter validation collisions.
+  filesystem. Apply `volumeAttributesClassName` only to bound claims to avoid
+  initial creation parameter validation collisions.
+- **Hyperdisk Balanced Modification Cooldowns and VM Caps**: Compute Engine
+  enforces separate 4-hour cooldowns per disk between IOPS modifications and
+  between throughput modifications (returning rate-limit errors if exceeded),
+  limits volume size changes to twice per 4-hour window, and requires up to 15
+  minutes for performance changes to take effect (during which performance SLAs
+  do not apply). Reserve VAC updates for planned scaling, size throughput
+  profiles to the smallest Gen 4 machine shape in the ComputeClass ladder (for
+  example, `240Mi` fits both 4-vCPU `n4` and `c4` instances), and stay within
+  `MAX(140, IOPS / 256)` to `MIN(2,400, IOPS / 4)` MiB/s.
 
 ### GKE Persistent Disk CSI Driver Volume Modification Contract
 

@@ -27,7 +27,7 @@ description: >-
 
 Automate the design, generation, and validation of generation-aware Google
 Kubernetes Engine (GKE) `ComputeClass`, dynamic `StorageClass`, and
-`VolumeAttributesClass` resources to prevent node stockouts, supply admission
+`VolumeAttributesClass` resources to prevent node stockouts, boot disk admission
 rejections, and stateful volume attachment deadlocks during cross-generational
 fallbacks.
 
@@ -66,8 +66,8 @@ Trigger on:
 - `jq` version 1.6 or later (used for cluster assessment JSON assembly and
   compact Compute Engine machine catalog queries).
 - Active target GKE cluster context configured in `kubectl`.
-- Path to directory for generated GKE manifests (configurable via user prompt;
-  defaults to `/tmp/gke-crossgen-manifests/<cluster-name>/`).
+- Path to directory for generated GKE manifests (configurable through user
+  prompt; defaults to `/tmp/gke-crossgen-manifests/<cluster-name>/`).
 - For detailed authentication setup, project selection, and kubeconfig
   connection commands, refer to
   [references/prerequisites.md](references/prerequisites.md).
@@ -82,6 +82,10 @@ to `SKILL_DIR` (the directory containing this `SKILL.md`, for example
 
 - `assets/storageclass-dynamic.yaml`: Dynamic late-binding `StorageClass` with
   `WaitForFirstConsumer` and topology parameters.
+- `assets/monitoring-dashboard.json`: Cluster-scoped Cloud Monitoring custom
+  dashboard template tracking machine-type fallback, node and pod latencies,
+  disk IOPS and throughput by storage type, GKE 1.37+ `ComputeClass`
+  autoscaler metrics, and `VolumeBinding` and `NotTriggerScaleUp` logs.
 
 > [!NOTE]
 >
@@ -95,14 +99,18 @@ to `SKILL_DIR` (the directory containing this `SKILL.md`, for example
 - `references/prerequisites.md`: Step-by-step instructions for `gcloud`
   authentication, project selection, and GKE `kubeconfig` setup.
 - `references/design-considerations.md`: Architecture rules covering boot disk
-  asymmetry, SAN SPOF, live catalog sizing, reservation parity, and CMEK.
-- `references/observability-queries.md`: Cloud Monitoring and PromQL queries for
-  CSI latency and NAP tracking.
+  asymmetry, correlated quota pools, workload-aware rebalancing (stateless
+  vs. stateful), custom shape limits, reservation parity, and CMEK.
+- `references/observability-queries.md`: Cloud Monitoring, Cloud Logging, and
+  PromQL queries for CSI latency, NAP tracking, `ComputeClass` fallback status,
+  startup latencies, and `VolumeBinding` diagnostics.
 - Project `README.md`: Deployment guide for simulating regional stockouts,
   demonstrating live IOPS tuning, and verifying fallback with the Kafka testbed
   workload (`demo/kafka-cluster.yaml`).
 - Official GKE documentation:
-  [About custom ComputeClasses](https://docs.cloud.google.com/kubernetes-engine/docs/concepts/about-custom-compute-classes)
+  [About custom ComputeClasses](https://docs.cloud.google.com/kubernetes-engine/docs/concepts/about-custom-compute-classes),
+  [Best practices for ComputeClasses](https://docs.cloud.google.com/kubernetes-engine/docs/best-practices/computeclasses),
+  [Troubleshooting custom ComputeClasses](https://docs.cloud.google.com/kubernetes-engine/docs/troubleshooting/custom-computeclass),
   and
   [ComputeClass CustomResourceDefinition](https://docs.cloud.google.com/kubernetes-engine/docs/reference/crds/computeclass)
   (inspect live cluster fields with `kubectl explain computeclass.spec`).
@@ -171,11 +179,15 @@ readiness:
     ```
 
 2. Parse the output to identify:
-    - Cluster operating mode (`clusterMode`: `autopilot`, `standard`, or
-      `unknown`). Record this value as `CLUSTER_MODE` for manifest generation
-      (Step 3). If `clusterMode` is `unknown`, ask the user to confirm whether
-      the cluster runs GKE Autopilot or GKE Standard during Step 2 rather than
-      guessing.
+    - Target Google Cloud `project` (record as `PROJECT_ID` for dashboard
+      deployment in Step 5 to avoid drift when `kubectl` and `gcloud` defaults
+      differ), cluster operating mode (`clusterMode`: `autopilot`, `standard`,
+      or `unknown`), and control plane version (`clusterVersion`). Record
+      `clusterMode` as `CLUSTER_MODE` for manifest generation (Step 3) and use
+      `clusterVersion` to gate version-dependent features such as `AnyThenFail`
+      (GKE `1.36.0-gke.3204000` or later). If `clusterMode` is `unknown`, ask
+      the user to confirm whether the cluster runs GKE Autopilot or GKE
+      Standard during Step 2 rather than guessing.
     - `sampleZone` and cached Compute Engine catalog paths (`catalogFiles`:
       `machineTypes` and `reservations`, stored outside the repository under
       `/tmp/gke-crossgen-manifests/<cluster-name>/`). Keep raw catalog JSON on
@@ -185,8 +197,9 @@ readiness:
       `n2`, `c4`).
     - Active container CPU and memory request ratios.
     - Existing StorageClasses and their `volumeBindingMode`.
-    - Regional CPU quotas (`C4_CPUS`, `N4_CPUS`, `N2_CPUS`) to detect regional
-      capacity constraints or missing quotas upfront.
+    - Regional CPU quotas (`C4_CPUS`, `N4_CPUS`, `N2_CPUS`, `C3_CPUS`, `CPUS`,
+      and `PREEMPTIBLE_CPUS`) to detect regional capacity constraints or missing
+      quotas upfront.
     - Active `READY` Compute Engine reservations in the cluster region
       (`reservations`: name, zone, `machineType`, `count`, `inUseCount`,
       `specificReservationRequired`, and resolved `guestCpus`/`memoryGb`).
@@ -231,12 +244,14 @@ regional stockouts and hardware failures:
     - Declaring a uniform `pd-*` boot disk across a multi-generation
       ComputeClass is invalid for Gen 4 hardware and causes provisioning
       failures.
-    - On **GKE Standard (with NAP)**, the ComputeClass explicitly sets
-      asymmetric `storage.bootDiskType` per priority (`hyperdisk-balanced` on
-      Gen 4, `pd-balanced` on Gen 2). On **GKE Autopilot**, GKE Warden restricts
-      explicit `storage.bootDiskType` to `pd-balanced`, so Gen 4 priorities omit
-      `storage.bootDiskType` and let Autopilot attach `hyperdisk-balanced`
-      automatically.
+    - Setting `storage.bootDiskType` inside `machineFamily` priority rules
+      requires GKE `1.34.1-gke.1431000` or later on both **GKE Standard** and
+      **GKE Autopilot**. On **GKE Standard (with NAP)**, the ComputeClass
+      explicitly sets asymmetric `storage.bootDiskType` per priority
+      (`hyperdisk-balanced` on Gen 4, `pd-balanced` on Gen 2). On **GKE
+      Autopilot**, GKE Warden restricts explicit `storage.bootDiskType` to
+      `pd-balanced`, so Gen 4 priorities omit `storage.bootDiskType` and let
+      Autopilot attach `hyperdisk-balanced`.
 
 3. **Preventing Attachment Deadlocks with Late-Binding Dynamic Storage:**
     - Static or early-binding storage binds persistent volumes in arbitrary
@@ -254,15 +269,27 @@ regional stockouts and hardware failures:
     - For `hyperdisk-balanced` volumes, VolumeAttributesClass enables live,
       non-disruptive modifications of provisioned IOPS and throughput directly
       through the GKE Persistent Disk CSI driver.
+    - Compute Engine enforces separate 4-hour cooldowns per disk for IOPS and
+      throughput modifications. Changes take up to 15 minutes to take effect
+      (during which performance SLAs do not apply), and VAC profiles must fit
+      the smallest Gen 4 machine shape in the ComputeClass ladder.
 
-5. **Resolving Storage Gravity via Universal Snapshot Hydration:**
-    - When primary capacity recovers, GKE active migration
-      (`optimizeRulePriority: true`) cannot move stateful pods bound to
-      `pd-balanced` back to `c4` because `c4` physically cannot attach `pd-*`.
-    - Universal snapshot hydration leverages Google Cloud's unified block
-      storage snapshot format: taking a CSI `VolumeSnapshot` of a `pd-balanced`
-      volume on `n2` and restoring it into a `hyperdisk-balanced` volume on `c4`
-      allows stateful workloads to cut over with zero data loss.
+5. **Workload-Aware Rebalancing and Cross-Generation Snapshot Hydration:**
+    - Separate stateless and stateful workloads into distinct `ComputeClass`
+      resources. Enable `activeMigration.optimizeRulePriority: true` on the
+      **stateless** `ComputeClass` for automated promotion when preferred
+      capacity recovers.
+    - Omit `activeMigration` (or set `optimizeRulePriority: false`) on the
+      **stateful** `ComputeClass`. Automated `activeMigration` runs no
+      application-level health checks, blocks on restrictive
+      `PodDisruptionBudget` rules, and cannot move bound `pd-balanced` PVCs back
+      to `c4` because `c4` physically cannot attach `pd-*`.
+    - Pair stateful `ComputeClass` resources with a scheduled Day-2 Rebalancer
+      CronJob that verifies `PodDisruptionBudget` capacity and workload health
+      hooks, skips CSI snapshots on same-storage, same-zone moves (`n4` to `c4`
+      on `hyperdisk-balanced`), and uses CSI `VolumeSnapshot` hydration across
+      disk families (`pd-balanced` on `n2` to `hyperdisk-balanced` on `c4`/`n4`)
+      with zero data loss.
 
 > [!TIP]
 >
@@ -279,8 +306,28 @@ regional stockouts and hardware failures:
 
 Ask the user:
 
-1. **Workload profile & fallback priority ladder:**
-    - What kind of workload do you plan to deploy?
+1. **Workload statefulness and ComputeClass separation:**
+    - Which workload types will use the generated `ComputeClass` manifests?
+        - _Option A (Stateful workloads):_ Generates `computeclass-stateful.yaml`
+          (default name `general-crossgen-cc`) with `activeMigration` omitted or
+          set to `optimizeRulePriority: false` so stateful pods do not drain
+          without application health checks.
+        - _Option B (Stateless workloads):_ Generates
+          `computeclass-stateless.yaml` (default name
+          `general-crossgen-stateless-cc`) with
+          `activeMigration.optimizeRulePriority: true` for automated promotion.
+        - _Option C (Both — recommended for mixed clusters):_ Generates both
+          `computeclass-stateful.yaml` and `computeclass-stateless.yaml` to
+          separate stateless active migration from stateful workloads. A single
+          answer to Questions 2 and 3 applies to both classes by default, or
+          provide separate stateful and stateless choices (for example,
+          `stateful: Option A, stateless: Option C`). At most one class can
+          use `metadata.name: default`.
+2. **Workload profile and fallback priority ladder:**
+    - What kind of workload do you plan to deploy? If you chose Option C in
+      Question 1, provide one shared ladder or separate stateful and stateless
+      choices (for example, `stateful: Option A, stateless: Option C`). Spot
+      priority rules (`spot: true`) cannot consume Compute Engine reservations.
         - _Option A (General Purpose / Balanced):_ `c4` -> `n4` -> `n2`
         - _Option B (Latency-Critical / Performance):_ Peer compute-optimized
           fixed NUMA shapes `c4` -> `c3`
@@ -288,33 +335,56 @@ Ask the user:
           [spot] -> `c3` [spot] -> `n2` [spot] -> `n2` [on-demand])
         - _Option D (Custom):_ Specify your own machine families or core/memory
           bounds.
-2. **Compute Engine Reservation & CUD targeting:**
-    - Do you have existing committed reservations or reservation pools you
-      want this ComputeClass priority ladder to target?
-        - _Option A (Default - `AnyBestEffort`):_ Consumes any matching shared
-          reservation in the target zone before on-demand.
-        - _Option B (`Specific`):_ Explicitly targets named reservation pools
-          via `reservations.specific` (requires reservation `name`, optional
-          `project` and `zones`).
-        - _Option C (`AnyThenFail`):_ Consumes any matching non-specific
-          reservation without falling back to on-demand.
-        - _Option D (`None`):_ Bypasses all reservations and strictly uses
-          on-demand.
-3. **Cluster or namespace default status:**
-    - Should this ComputeClass apply by default to pods lacking a
-      `cloud.google.com/compute-class` selector (either cluster-wide via
-      `metadata.name: default`, or per-namespace via the
-      `cloud.google.com/default-compute-class` namespace label)?
-4. **Storage performance requirements:**
-    - Does your stateful workload require dynamic volume performance tuning via
-      `VolumeAttributesClass`?
+3. **Compute Engine reservation and CUD targeting:**
+    - Do you have existing committed reservations or reservation pools for the
+      priority ladder to target? If you chose Option C in Question 1, provide
+      one shared setting or separate stateful and stateless choices (for
+      example, `stateful: Option B, stateless: Option D` when stateless uses
+      Spot). Cluster Autoscaler caches reservation metadata and can take up to
+      1 hour to discover a newly created reservation.
+        - _Option A (`Specific` — recommended for
+          `specificReservationRequired: true`):_ Targets named reservation pools
+          using `reservations.specific` (requires reservation `name`, optional
+          `project` and `zones`) and cascades to the next priority rule when
+          exhausted.
+        - _Option B (`AnyThenFail` — recommended for
+          `specificReservationRequired: false`, GKE `1.36.0-gke.3204000+`):_
+          Consumes any matching non-specific reservation and cascades directly
+          to the next priority rule on exhaustion without on-demand fallback on
+          that tier.
+        - _Option C (`AnyBestEffort` — GKE Standard default when omitted, not
+          recommended for cascading tiers):_ Consumes any matching non-specific
+          reservation in the target zone, then falls back to unreserved
+          on-demand on that same priority tier rather than cascading. (On GKE
+          Autopilot, omitting `reservations` defaults to `NO_RESERVATION` and
+          skips reservations unless `reservations.affinity` is explicitly set.)
+        - _Option D (`None`):_ Bypasses all reservations and uses on-demand
+          only.
+4. **Cluster or namespace default status:**
+    - Should a generated ComputeClass apply by default to pods lacking a
+      `cloud.google.com/compute-class` selector (either cluster-wide through
+      `metadata.name: default`, or per-namespace using the
+      `cloud.google.com/default-compute-class` namespace label)? If you chose
+      Option C in Question 1, name which class (if any) becomes the default
+      (at most one can use `metadata.name: default`).
+5. **Storage performance requirements (stateful workloads):**
+    - Does your stateful workload require dynamic volume performance tuning
+      using `VolumeAttributesClass`? Skip or answer `No` if you chose Option B
+      (Stateless only) in Question 1.
     - If so, what target parameters are required? (Consult
       [references/design-considerations.md](references/design-considerations.md)
       for the GKE PD CSI driver contract: `iops`, `throughput`, or `type`).
-5. **CMEK encryption:**
+    - Questions 6 through 8 apply cluster-wide (one answer regardless of your
+      Question 1 choice).
+6. **CMEK encryption:**
     - Do you require a Customer-Managed Encryption Key (Cloud KMS key resource
       ID) for uniform storage encryption?
-6. **Output directory:**
+7. **Cloud Monitoring observability dashboard:**
+    - Would you like to generate and deploy a cluster-scoped Cloud Monitoring
+      custom dashboard (`monitoring-dashboard.json`) alongside the compute and
+      storage manifests? (Requires `roles/monitoring.editor` and
+      `monitoring.googleapis.com` enabled.)
+8. **Output directory:**
     - Where should generated manifests be saved? (Provide a custom directory
       path, or press Enter to accept default:
       `/tmp/gke-crossgen-manifests/<cluster-name>/`).
@@ -334,21 +404,42 @@ Once the user provides their choices:
     mkdir -p "${TARGET_OUTPUT_DIR}"
     ```
 
-2. **Single Canonical Output File Contract:**
-    - The ComputeClass manifest MUST be written to the exact canonical file:
-      `${TARGET_OUTPUT_DIR}/computeclass.yaml`.
+2. **Workload-Scoped Output File Contract:**
+    - Write ComputeClass manifests strictly to the workload-scoped target
+      filenames selected in Step 2:
+        - Stateful ComputeClass:
+          `${TARGET_OUTPUT_DIR}/computeclass-stateful.yaml` (default
+          `metadata.name: general-crossgen-cc`, omitting `activeMigration` or
+          setting `optimizeRulePriority: false`).
+        - Stateless ComputeClass:
+          `${TARGET_OUTPUT_DIR}/computeclass-stateless.yaml` (default
+          `metadata.name: general-crossgen-stateless-cc`, setting
+          `activeMigration.optimizeRulePriority: true`).
+    - When the user selects Both (Option C), generate both files in
+      `${TARGET_OUTPUT_DIR}`. When the user gives separate stateful and
+      stateless choices in Questions 2 or 3, synthesize each manifest with its
+      own `priorities` and `reservations` rules. When the user gives one shared
+      choice, apply the same ladder and reservation affinity to both manifests
+      and differ only in `metadata.name` and `activeMigration`.
+    - Before writing the selected outputs, remove any stale or unselected
+      `computeclass*.yaml` (including legacy `computeclass.yaml`),
+      `volumeattributesclass.yaml`, or `monitoring-dashboard.json` files in
+      `${TARGET_OUTPUT_DIR}` from prior runs so unselected files are never
+      validated or applied later.
     - If invariant checks or dry-run validation detect an error, **overwrite**
-      `${TARGET_OUTPUT_DIR}/computeclass.yaml` directly with `Overwrite: true`.
-    - **NEVER** generate secondary, suffixed, or alternative filenames (such as
-      `computeclass-standard-gke.yaml` or `computeclass-v2.yaml`). Exactly one
-      ComputeClass file must exist in `${TARGET_OUTPUT_DIR}`.
+      the affected target file directly with `Overwrite: true`.
+    - **NEVER** generate ad-hoc secondary, suffixed, or versioned filenames
+      (such as `computeclass-standard-gke.yaml` or `computeclass-v2.yaml`). Only
+      the selected `computeclass-stateful.yaml` and/or
+      `computeclass-stateless.yaml` files may exist in `${TARGET_OUTPUT_DIR}`.
 
 3. **Query Real Machine Catalog Bounds Before Synthesizing YAML:**
    Never guess `minMemoryGb` or assume every `-standard` family provides
    `4 GiB/vCPU` (for example, `c4-standard-4` and `c4d-standard-4` provide
    `15 GiB`, not `16 GiB`, and `c4-standard-2` provides `7 GiB`, not `8 GiB`).
-   Before writing `${TARGET_OUTPUT_DIR}/computeclass.yaml`, inspect ONLY the
-   user-selected families from the cached `${MACHINE_TYPES_JSON}` file (e.g.
+   Before writing the ComputeClass manifest(s) in `${TARGET_OUTPUT_DIR}`,
+   inspect ONLY the user-selected families from the cached
+   `${MACHINE_TYPES_JSON}` file (e.g.
    `/tmp/gke-crossgen-manifests/<cluster-name>/machine-types.json`):
 
    ```bash
@@ -387,23 +478,32 @@ Once the user provides their choices:
    directly into `${TARGET_OUTPUT_DIR}`:
     - **DO NOT** copy template files from `assets/` and run `edit_file` on them.
     - Write the full, customized YAML content directly for:
-        - `${TARGET_OUTPUT_DIR}/computeclass.yaml`: Enforcing the CRD schema,
-          catalog-verified `minCores`/`minMemoryGb`, mode-aware boot disk
-          contract above, `activeMigration.optimizeRulePriority: true`,
-          `nodePoolConfig.imageStreaming.enabled: true`, and reservation
-          affinity (for example, on GKE Standard with NAP; omit
+        - `${TARGET_OUTPUT_DIR}/computeclass-stateful.yaml` and/or
+          `${TARGET_OUTPUT_DIR}/computeclass-stateless.yaml`: Enforcing the CRD
+          schema, catalog-verified `minCores`/`minMemoryGb`, mode-aware boot
+          disk contract above, `nodePoolConfig.imageStreaming.enabled: true`,
+          reservation affinity, and workload-scoped `activeMigration` (set
+          `optimizeRulePriority: false` or omit it for stateful; set
+          `optimizeRulePriority: true` for stateless). For example, on GKE
+          Standard with NAP for the stateful class (omit
           `storage.bootDiskType` on Gen 4 priorities for GKE Autopilot):
 
           ```yaml
-          # GKE Standard example (on GKE Autopilot, omit storage.bootDiskType
-          # on c4 and n4 priorities so Autopilot selects hyperdisk-balanced).
+          # GKE Standard stateful example (on GKE Autopilot, omit
+          # storage.bootDiskType on c4 and n4 priorities so Autopilot selects
+          # hyperdisk-balanced). Set activeMigration.optimizeRulePriority: true
+          # only on computeclass-stateless.yaml.
           # Derive minCores/minMemoryGb from machine-types.json (c4-standard-4
           # provides 15 GiB; n4-standard-4 and n2-standard-4 provide 16 GiB):
+          apiVersion: cloud.google.com/v1
+          kind: ComputeClass
+          metadata:
+            name: general-crossgen-cc
           spec:
             nodePoolAutoCreation:
               enabled: true
             activeMigration:
-              optimizeRulePriority: true
+              optimizeRulePriority: false
             nodePoolConfig:
               imageStreaming:
                 enabled: true
@@ -413,7 +513,7 @@ Once the user provides their choices:
                 minCores: 4
                 minMemoryGb: 15
                 reservations:
-                  affinity: AnyBestEffort # or AnyThenFail / Specific
+                  affinity: AnyThenFail # GKE 1.36.0-gke.3204000+ (or Specific / AnyBestEffort)
                 storage:
                   bootDiskType: hyperdisk-balanced
               - machineFamily: n4
@@ -435,8 +535,17 @@ Once the user provides their choices:
           dynamically generate using `apiVersion: storage.k8s.io/v1` and driver
           parameters (`iops`, `throughput`, or `type`) adhering to the GKE PD
           CSI driver contract.
-6. **Display the generated YAML manifests in the chat response** inside markdown
-   code blocks so the operator can review the exact configurations.
+        - `${TARGET_OUTPUT_DIR}/monitoring-dashboard.json`: If requested, read
+          `${SKILL_DIR}/assets/monitoring-dashboard.json`, substitute
+          `__CLUSTER_NAME__` and `__PROJECT_ID__` with the discovered cluster
+          name and `PROJECT_ID` recorded in Step 1, and write the complete JSON
+          file in a single `write_file` call (never edit the template in
+          `assets/` directly).
+6. **Display the generated manifests in the chat response:** Display each
+   generated YAML manifest inline inside markdown code blocks so the operator
+   can review the exact configurations. If `monitoring-dashboard.json` was
+   generated, report its file path and a concise tile summary rather than
+   dumping the full JSON payload into chat.
 
 > [!WARNING]
 >
@@ -451,21 +560,29 @@ Once the user provides their choices:
 
 ### Step 4 — Runtime invariant checklist and server-side dry-run validation
 
-1. Before dry-running, verify the three runtime invariants that Kubernetes
+1. Before dry-running, verify the four runtime invariants that Kubernetes
    admission controllers do **not** reject at apply time:
     - **Catalog memory sizing:** Each priority tier's `minCores` and
       `minMemoryGb` match a real shape from `${MACHINE_TYPES_JSON}` without
       near-miss exclusions (for example, `minMemoryGb: 15` for `c4-standard-4`,
       not `16`).
-    - **Reservation parity:** Every tier using `reservations.affinity` aligns
-      with discovered reservations in `${RESERVATIONS_JSON}` (`Specific` only
-      when `specificReservationRequired: true`; `AnyThenFail` or `AnyBestEffort`
+    - **Reservation parity and version gating:** Every tier using
+      `reservations.affinity` aligns with discovered reservations in
+      `${RESERVATIONS_JSON}` (`Specific` only when
+      `specificReservationRequired: true`; `AnyThenFail` or `AnyBestEffort`
       when `specificReservationRequired: false`) and satisfies the reserved
-      `machineType`'s `guestCpus` and `memoryGb`.
+      `machineType`'s `guestCpus` and `memoryGb`. Confirm `clusterVersion` is
+      `1.36.0-gke.3204000` or later before emitting `AnyThenFail`, confirm Spot
+      priority tiers (`spot: true`) omit `reservations`, and note the 1-hour
+      Cluster Autoscaler reservation discovery cache lag for new reservations.
     - **Late-binding storage:** `${TARGET_OUTPUT_DIR}/storageclass-dynamic.yaml`
       (matching `${SKILL_DIR}/assets/storageclass-dynamic.yaml`) sets
       `volumeBindingMode: WaitForFirstConsumer` and
       `parameters.use-allowed-disk-topology: "true"`.
+    - **Workload-scoped `activeMigration`:** Confirm
+      `computeclass-stateful.yaml` omits `activeMigration` or sets
+      `optimizeRulePriority: false`, and confirm `computeclass-stateless.yaml`
+      sets `optimizeRulePriority: true`.
 
 2. Execute server-side dry-run validation directly against the target GKE
    cluster to verify CRD schemas, GKE Warden rules, and admission webhooks:
@@ -475,20 +592,60 @@ Once the user provides their choices:
     if [ -f "${TARGET_OUTPUT_DIR}/volumeattributesclass.yaml" ]; then
       kubectl apply --server-side --dry-run=server -f "${TARGET_OUTPUT_DIR}/volumeattributesclass.yaml"
     fi
-    kubectl apply --server-side --dry-run=server -f "${TARGET_OUTPUT_DIR}/computeclass.yaml"
+    validated_cc=0
+    for cc_file in \
+      "${TARGET_OUTPUT_DIR}/computeclass-stateful.yaml" \
+      "${TARGET_OUTPUT_DIR}/computeclass-stateless.yaml"; do
+      if [ -f "${cc_file}" ]; then
+        kubectl apply --server-side --dry-run=server -f "${cc_file}"
+        validated_cc=$((validated_cc + 1))
+      fi
+    done
+    if [ "${validated_cc}" -eq 0 ]; then
+      echo "Error: no ComputeClass manifest found in ${TARGET_OUTPUT_DIR}" >&2
+      exit 1
+    fi
+    if [ -f "${TARGET_OUTPUT_DIR}/monitoring-dashboard.json" ]; then
+      jq empty "${TARGET_OUTPUT_DIR}/monitoring-dashboard.json"
+      ! grep -Eq '__CLUSTER_NAME__|__PROJECT_ID__' "${TARGET_OUTPUT_DIR}/monitoring-dashboard.json"
+    fi
     ```
 
     If admission webhooks return errors, resolve them by overwriting the
-    canonical file in `${TARGET_OUTPUT_DIR}` and re-running server-side dry-run
+    target file in `${TARGET_OUTPUT_DIR}` and re-running server-side dry-run
     validation against that exact modified file before proceeding to Step 5.
     Never assign `pd-*` boot disks to Gen 4 priorities.
 
 ### Step 5 — Deployment and validation offer
 
-1. With user approval, apply the validated manifests:
+1. With user approval, apply only the explicit validated Kubernetes manifests
+   (and deploy the Cloud Monitoring dashboard if generated, using the `PROJECT_ID`
+   recorded in Step 1):
 
     ```bash
-    kubectl apply -f "${TARGET_OUTPUT_DIR}/"
+    PROJECT_ID="<PROJECT_ID>"
+    kubectl apply -f "${TARGET_OUTPUT_DIR}/storageclass-dynamic.yaml"
+    if [ -f "${TARGET_OUTPUT_DIR}/volumeattributesclass.yaml" ]; then
+      kubectl apply -f "${TARGET_OUTPUT_DIR}/volumeattributesclass.yaml"
+    fi
+    for cc_file in \
+      "${TARGET_OUTPUT_DIR}/computeclass-stateful.yaml" \
+      "${TARGET_OUTPUT_DIR}/computeclass-stateless.yaml"; do
+      if [ -f "${cc_file}" ]; then
+        kubectl apply -f "${cc_file}"
+      fi
+    done
+    if [ -f "${TARGET_OUTPUT_DIR}/monitoring-dashboard.json" ]; then
+      if DASHBOARD_NAME=$(gcloud monitoring dashboards create \
+        --config-from-file="${TARGET_OUTPUT_DIR}/monitoring-dashboard.json" \
+        --project="${PROJECT_ID}" \
+        --format="value(name)") && [ -n "${DASHBOARD_NAME}" ]; then
+        echo "Dashboard URL: https://console.cloud.google.com/monitoring/dashboards/builder/${DASHBOARD_NAME##*/}?project=${PROJECT_ID}"
+        echo "Cleanup command: gcloud monitoring dashboards delete ${DASHBOARD_NAME} --project=${PROJECT_ID} --quiet"
+      else
+        echo "Warning: dashboard creation failed. Verify monitoring.googleapis.com is enabled and you have roles/monitoring.editor." >&2
+      fi
+    fi
     ```
 
 2. Confirm successful deployment and resource health:
@@ -515,14 +672,14 @@ Once the user provides their choices:
         3. Simulating a regional capacity stockout by scaling the StatefulSet
            replicas and verifying fallback to `n2` nodes with `pd-balanced` boot
            disks without mount deadlocks.
-        4. Verifying cross-generation storage migration via CSI VolumeSnapshot
-           rebalancing using `demo/rebalance_capacity_watcher.sh`.
+        4. Verifying cross-generation storage migration using CSI
+           `VolumeSnapshot` rebalancing with `demo/rebalance_capacity_watcher.sh`.
     - **If the user answers NO (or already has existing workloads):** Provide
       concise guidance on how their existing workloads can consume the newly
       deployed resources:
-        - Target the ComputeClass via
+        - Target the ComputeClass using
           `nodeSelector: cloud.google.com/compute-class: <name>` (or note that
-          it applies by default if named `default` or bound to a namespace via
+          it applies by default if named `default` or bound to a namespace using
           the `cloud.google.com/default-compute-class` label).
         - Reference `storageClassName: dynamic-sc` and
           `volumeAttributesClassName: <name>` on PVCs.

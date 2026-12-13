@@ -117,6 +117,9 @@ Ensure your authenticated identity has the following roles:
       create Kubernetes resources.
     - `roles/compute.viewer`: To query regional machine families, zones, and
       Compute Engine quotas.
+    - `roles/monitoring.editor` _(optional)_: To deploy the custom Cloud
+      Monitoring dashboard in Step 5 (requires `monitoring.googleapis.com`
+      enabled).
 - **Kubernetes RBAC Permissions:**
     - Permissions to create and manage `ComputeClass` (`cloud.google.com/v1`),
       `StorageClass` (`storage.k8s.io/v1`), `VolumeAttributesClass`
