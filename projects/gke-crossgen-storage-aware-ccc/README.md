@@ -4,7 +4,7 @@ Fourth-generation (Gen4) Compute Engine machine series, such as `c4` and `n4`,
 require Google Cloud Hyperdisk storage volumes such as `hyperdisk-balanced` and
 cannot attach legacy Persistent Disks. In contrast, second-generation (Gen2)
 machine series, such as `n2` and `c2`, default to Persistent Disk such as
-`pd-balanced`, and Google Kubernetes Engine (GKE) supply admission webhooks
+`pd-balanced`, and Google Kubernetes Engine (GKE) Autopilot admission webhooks
 reject Hyperdisk boot disks on Gen2 nodes. When a cluster falls back across
 hardware generations during regional capacity stockouts, stateful workloads
 stall in `ContainerCreating` unless compute selection and storage provisioning
@@ -26,11 +26,12 @@ Auto-Provisioning (NAP) enabled.
 flowchart TB
     subgraph AgentSkill ["Agent Skill (.agents/skills/generation-aware-storage-ccc)"]
         Discovery["Cluster and Compute Engine catalog discovery"]
-        Validator["Catalog sizing check and server-side dry-run"]
+        Validator["Catalog sizing check, server dry-run, Monitoring dashboard"]
     end
 
     subgraph ControlPlane ["GKE scheduling and storage policy"]
-        CCC["ComputeClass (c4 -> n4 -> n2 with Gen4 reservation affinity)"]
+        CCC["Stateful ComputeClass (optimizeRulePriority: false)"]
+        CCCStateless["Stateless ComputeClass (optimizeRulePriority: true, optional)"]
         SC["Dynamic StorageClass (WaitForFirstConsumer + topology)"]
         VAC["VolumeAttributesClass (live Hyperdisk IOPS and throughput)"]
     end
@@ -47,13 +48,15 @@ flowchart TB
         PD1["pd-balanced PVC"]
     end
 
-    subgraph Day2 ["Day-2 capacity recovery"]
-        Watcher["rebalance_capacity_watcher.sh"]
+    subgraph Day2 ["Day-2 capacity recovery (PDB + health-gated CronJob)"]
+        CronJob["rebalancer-cronjob.yaml + rebalance_capacity_watcher.sh"]
+        Reattach["Same-disk fast path (quiesce and reattach in same zone)"]
         Snap["CSI VolumeSnapshot -> new hyperdisk-balanced PVC on C4"]
     end
 
     Discovery --> Validator
     Validator --> CCC
+    Validator --> CCCStateless
     Validator --> SC
     Validator --> VAC
 
@@ -68,8 +71,9 @@ flowchart TB
     Broker1 --> N2Node
     Broker1 --> PD1
 
-    PD1 --> Watcher
-    Watcher --> Snap
+    PD1 --> CronJob
+    CronJob --> Reattach
+    CronJob --> Snap
     Snap --> C4Node
 ```
 
@@ -79,21 +83,29 @@ flowchart TB
   Cloud (VPC) network and subnetwork with Private Google Access enabled, a Cloud
   Router and Cloud Network Address Translation (NAT) gateway for private-node
   outbound egress, a GKE Autopilot cluster with private nodes in the `REGULAR`
-  release channel, and a single-instance `c4-standard-4` Compute Engine
+  release channel, a single-instance `c4-standard-4` Compute Engine
   reservation (`specific_reservation_required = false`) to trigger a
-  deterministic capacity stockout when scaling beyond one broker.
+  deterministic capacity stockout when scaling beyond one broker, and a Direct
+  Workload Identity Federation IAM binding (`roles/compute.viewer`) for the
+  `crossgen-stateful-rebalancer` Kubernetes `ServiceAccount`.
 - **Agent Skill (`.agents/skills/generation-aware-storage-ccc/`)**: Discovers
   the active GKE cluster operating mode and live Compute Engine machine-type and
-  reservation catalogs, interviews you for workload requirements, synthesizes a
-  custom `ComputeClass`, late-binding `StorageClass`, and
-  `VolumeAttributesClass` (VAC), verifies catalog sizing and reservation parity,
-  runs server-side dry-runs, and applies the manifests after approval.
+  reservation catalogs, interviews you for workload requirements, synthesizes
+  workload-scoped stateful (`general-crossgen-cc`,
+  `optimizeRulePriority: false`) and stateless
+  (`general-crossgen-stateless-cc`, `optimizeRulePriority: true`) `ComputeClass`
+  manifests, late-binding `StorageClass`, `VolumeAttributesClass` (VAC), and an
+  optional Cloud Monitoring dashboard, verifies catalog sizing and reservation
+  parity, runs server-side dry-runs, and applies the manifests after approval.
 - **Stateful demo workload and Day-2 automation (`demo/`)**: Includes a
-  replicated Apache Kafka KRaft `StatefulSet` (`kafka-cluster.yaml`), an In-Sync
-  Replicas (ISR) and sequence-gap verification helper
-  (`kafka_data_continuity.sh`), and a Day-2 CSI `VolumeSnapshot` rebalancer
-  (`rebalance_capacity_watcher.sh`) that promotes stranded Gen2 brokers back to
-  Gen4 Hyperdisk volumes when C4 capacity returns.
+  replicated Apache Kafka KRaft `StatefulSet` (`kafka-cluster.yaml`) with the
+  `rebalance.gke.io/enabled: "true"` opt-in annotation and a `policy/v1`
+  `PodDisruptionBudget` (`kafka-cluster-pdb`), an In-Sync Replicas (ISR) and
+  sequence-gap verification helper (`kafka_data_continuity.sh`), a least-privilege
+  Day-2 `CronJob` (`rebalancer-cronjob.yaml`), and `rebalance_capacity_watcher.sh`
+  to walk higher-priority tiers (`0 .. k-1`), enforce `PodDisruptionBudget` and
+  health gates, and promote stranded Gen2 brokers back to Gen4 Hyperdisk volumes
+  when C4 capacity returns.
 
 ## Requirements
 
@@ -173,14 +185,16 @@ reservation:
       -var="region=${REGION}"
     ```
 
-1.  Capture the provisioned cluster name, reservation name, and reservation
-    zone, authenticate `kubectl`, and verify that the cluster is clean and the
-    C4 reservation shows `IN_USE_COUNT=0` out of `COUNT=1`:
+1.  Capture the provisioned cluster name, reservation name, reservation zone,
+    and Workload Identity Federation principal, authenticate `kubectl`, and
+    verify that the cluster is clean and the C4 reservation shows
+    `IN_USE_COUNT=0` out of `COUNT=1`:
 
     ```bash
     export CLUSTER_NAME=$(terraform -chdir=terraform output -raw cluster_name)
     export RES_NAME=$(terraform -chdir=terraform output -raw c4_reservation_name)
     export ZONE=$(terraform -chdir=terraform output -raw reservation_zone)
+    terraform -chdir=terraform output -raw rebalancer_wif_principal
     gcloud container clusters get-credentials "${CLUSTER_NAME}" \
       --region="${REGION}" \
       --project="${PROJECT_ID}"
@@ -189,6 +203,15 @@ reservation:
       --project="${PROJECT_ID}" \
       --filter="name=${RES_NAME}"
     ```
+
+    > [!NOTE]
+    >
+    > Provision the Terraform testbed at least 1 hour before a live demo or
+    > stockout test. GKE Cluster Autoscaler caches Compute Engine reservation
+    > metadata and can take up to 1 hour to discover a newly created
+    > reservation. Resizing an already-discovered reservation is typically
+    > recognized sooner, though if `kafka-cluster-1` stays `Pending` during
+    > rebalancing, wait for the next cache refresh.
 
 ## Generate, validate, and apply manifests with the Agent Skill
 
@@ -249,7 +272,8 @@ under `/tmp/gke-crossgen-manifests/${CLUSTER_NAME}/`.
     walkthrough.
     ```
 
-1.  Confirm that the three cluster resources are active:
+1.  Confirm that the cluster resources are active (and open the printed Cloud
+    Monitoring dashboard URL if you selected Question 7):
 
     ```bash
     kubectl get computeclass general-crossgen-cc
@@ -319,8 +343,12 @@ cd demo
       --format="table(name,type.basename(),sizeGb,provisionedIops,provisionedThroughput)"
     ```
 
-    Confirm `hyperdisk-performance-vac -> hyperdisk-performance-vac`,
-    `restarts=0`, `provisionedIops=6000`, and `provisionedThroughput=240`.
+    Confirm `hyperdisk-performance-vac -> hyperdisk-performance-vac` and
+    `restarts=0`. Compute Engine propagates the underlying `disks.update`
+    operation asynchronously over 5 to 15 minutes, so you can continue directly
+    into the stockout step and re-check `gcloud compute disks describe` during
+    final verification to observe `provisionedIops=6000` and
+    `provisionedThroughput=240`.
 
 ### Simulate a C4 stockout and verify fallback to N2
 
@@ -364,11 +392,28 @@ cd demo
     bash ./kafka_data_continuity.sh produce
     ```
 
-1.  In the first terminal, run a dry-run check to confirm the watcher detects
-    `kafka-cluster-1` on `n2` and defers while zero free C4 slots exist:
+1.  In the first terminal, load `rebalance_capacity_watcher.sh` into a
+    `ConfigMap` and apply `rebalancer-cronjob.yaml` (scheduled every 15 minutes
+    with `*/15 * * * *`, opt-in annotation filtering
+    `rebalance.gke.io/enabled=true`, and Direct Workload Identity Federation
+    authentication):
 
     ```bash
-    DRY_RUN=true bash ./rebalance_capacity_watcher.sh
+    kubectl create configmap crossgen-rebalancer-script \
+      --from-file=rebalance_capacity_watcher.sh=rebalance_capacity_watcher.sh \
+      --dry-run=client -o yaml | kubectl apply -f -
+    kubectl apply -f rebalancer-cronjob.yaml
+    ```
+
+1.  Trigger an immediate one-off job from the `CronJob` while zero free C4 slots
+    exist to verify that the rebalancer authenticates through Workload Identity
+    Federation, walks priorities `0 .. 1`, and defers safely (you can also run
+    `DRY_RUN=true bash ./rebalance_capacity_watcher.sh` locally):
+
+    ```bash
+    kubectl create job --from=cronjob/crossgen-stateful-rebalancer rebalance-check-1
+    kubectl wait --for=condition=Complete job/rebalance-check-1 --timeout=180s
+    kubectl logs job/rebalance-check-1
     ```
 
 1.  Expand the C4 reservation from 1 to 2 instances so preferred C4 capacity
@@ -381,17 +426,22 @@ cd demo
       --project="${PROJECT_ID}"
     ```
 
-1.  Run the automated Day-2 CSI `VolumeSnapshot` rebalancer to snapshot the N2
-    disk, drain the idle N2 node, and promote `kafka-cluster-1` onto a C4 node
-    with `hyperdisk-balanced`:
+1.  Instead of waiting up to 15 minutes for the next scheduled `CronJob` tick,
+    trigger the automated Day-2 rebalancer job immediately to enforce
+    `kafka-cluster-pdb`, quiesce `kafka-cluster-1`, snapshot its `pd-balanced`
+    disk, wait for the idle `n2` node to scale down, and promote
+    `kafka-cluster-1` onto a C4 node with `hyperdisk-balanced`:
 
     ```bash
-    bash ./rebalance_capacity_watcher.sh
+    kubectl create job --from=cronjob/crossgen-stateful-rebalancer rebalance-run-1
+    until kubectl get pods -l job-name=rebalance-run-1 --no-headers 2>/dev/null | grep -qE 'Running|Completed|Error|Failed'; do sleep 2; done
+    kubectl logs -f job/rebalance-run-1
     ```
 
 1.  Stop the producer in the second terminal (`Ctrl+C`), then verify full ISR
     recovery, zero sequence gaps, and promoted C4 and Hyperdisk state in the
-    first terminal:
+    first terminal (and open the optional Cloud Monitoring dashboard to inspect
+    the `n2` to `c4` transition):
 
     ```bash
     bash ./kafka_data_continuity.sh verify
@@ -414,16 +464,22 @@ cd demo
 ## Clean up the environment
 
 To avoid ongoing charges, return to the project root, delete the Kubernetes demo
-resources, and destroy the Terraform testbed:
+resources (and the Cloud Monitoring dashboard using the
+`gcloud monitoring dashboards delete` command printed by the Agent Skill, if
+deployed), and destroy the Terraform testbed:
 
 ```bash
 cd ..
+kubectl delete job rebalance-check-1 rebalance-run-1 --ignore-not-found
+kubectl delete -f demo/rebalancer-cronjob.yaml --ignore-not-found
+kubectl delete configmap crossgen-rebalancer-script --ignore-not-found
 kubectl delete -f demo/kafka-cluster.yaml --ignore-not-found
 kubectl delete pvc -l app=kafka --ignore-not-found
-kubectl delete volumesnapshot kafka-data-kafka-cluster-1-rebalance-snap --ignore-not-found
+kubectl delete volumesnapshot -l rebalance.gke.io/managed-by=crossgen-stateful-rebalancer --ignore-not-found
+kubectl delete lease crossgen-stateful-rebalancer-lock --ignore-not-found
 kubectl delete volumesnapshotclass gke-pd-snapshot-class --ignore-not-found
 kubectl delete volumeattributesclass hyperdisk-performance-vac --ignore-not-found
-kubectl delete computeclass general-crossgen-cc --ignore-not-found
+kubectl delete computeclass general-crossgen-cc general-crossgen-stateless-cc --ignore-not-found
 kubectl delete sc dynamic-sc --ignore-not-found
 
 terraform -chdir=terraform destroy \

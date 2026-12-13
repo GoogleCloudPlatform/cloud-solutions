@@ -32,6 +32,8 @@ apiVersion: apps/v1
 kind: StatefulSet
 metadata:
   name: kafka-cluster
+  annotations:
+    rebalance.gke.io/enabled: "true"
 spec:
   serviceName: kafka-headless
   replicas: 1
@@ -74,6 +76,13 @@ spec:
               name: client
             - containerPort: 9093
               name: controller
+          readinessProbe:
+            tcpSocket:
+              port: 9092
+            initialDelaySeconds: 10
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 12
           env:
             - name: KAFKA_CONTROLLER_LISTENER_NAMES
               value: "CONTROLLER"
@@ -119,3 +128,13 @@ spec:
         resources:
           requests:
             storage: 50Gi
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: kafka-cluster-pdb
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: kafka

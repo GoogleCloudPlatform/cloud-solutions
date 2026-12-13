@@ -1,0 +1,202 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+apiVersion: snapshot.storage.k8s.io/v1
+kind: VolumeSnapshotClass
+metadata:
+  name: gke-pd-snapshot-class
+driver: pd.csi.storage.gke.io
+deletionPolicy: Delete
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: crossgen-stateful-rebalancer
+  namespace: default
+  # Terraform binds roles/compute.viewer directly to the GKE Workload Identity
+  # Federation principal for ns/default/sa/crossgen-stateful-rebalancer
+  # (enable_rebalancer_wif = true), so no Google Service Account annotation is
+  # required.
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: crossgen-stateful-rebalancer-cluster-reader
+rules:
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get", "list", "watch"]
+    # Add "patch" here (and "pods/eviction" "create" below) only if immediate
+    # node drain is required on GKE Standard clusters.
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["list"]
+  - apiGroups: [""]
+    resources: ["persistentvolumes"]
+    verbs: ["get", "list"]
+  - apiGroups: ["storage.k8s.io"]
+    resources: ["storageclasses"]
+    verbs: ["get", "list"]
+  - apiGroups: ["cloud.google.com"]
+    resources: ["computeclasses"]
+    verbs: ["get", "list"]
+  - apiGroups: ["snapshot.storage.k8s.io"]
+    resources: ["volumesnapshotclasses"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: crossgen-stateful-rebalancer-cluster-reader
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: crossgen-stateful-rebalancer-cluster-reader
+subjects:
+  - kind: ServiceAccount
+    name: crossgen-stateful-rebalancer
+    namespace: default
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: crossgen-stateful-rebalancer-ns
+  namespace: default
+rules:
+  - apiGroups: ["apps"]
+    resources: ["statefulsets"]
+    verbs: ["get", "list"]
+  - apiGroups: ["apps"]
+    resources: ["statefulsets/scale"]
+    verbs: ["get", "patch", "update"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch"]
+    # Add "pods/exec" ("create") only if using CLI-based PRE_QUIESCE_CMD or
+    # POST_REBALANCE_CMD hooks instead of HTTP rebalance.gke.io/healthcheck-url.
+  - apiGroups: [""]
+    resources: ["persistentvolumeclaims"]
+    verbs: ["get", "list", "watch", "create", "delete", "patch"]
+  - apiGroups: ["snapshot.storage.k8s.io"]
+    resources: ["volumesnapshots"]
+    verbs: ["get", "list", "watch", "create", "delete", "patch"]
+  - apiGroups: ["policy"]
+    resources: ["poddisruptionbudgets"]
+    verbs: ["get", "list"]
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["get", "create", "update"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: crossgen-stateful-rebalancer-ns
+  namespace: default
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: crossgen-stateful-rebalancer-ns
+subjects:
+  - kind: ServiceAccount
+    name: crossgen-stateful-rebalancer
+    namespace: default
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: crossgen-stateful-rebalancer
+  namespace: default
+spec:
+  schedule: "*/15 * * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 2400
+      template:
+        metadata:
+          labels:
+            app: crossgen-stateful-rebalancer
+        spec:
+          serviceAccountName: crossgen-stateful-rebalancer
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: rebalancer
+              # Minimal pinned toolbox image (bash, kubectl, curl, jq) with no
+              # gcloud dependency; mirror or build a digest-pinned image in
+              # private Artifact Registry for production environments.
+              image: alpine/k8s:1.35.11
+              imagePullPolicy: IfNotPresent
+              command:
+                - /bin/bash
+                - /scripts/rebalance_capacity_watcher.sh
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop:
+                    - ALL
+              resources:
+                requests:
+                  cpu: "250m"
+                  memory: "512Mi"
+                  ephemeral-storage: "256Mi"
+                limits:
+                  cpu: "250m"
+                  memory: "512Mi"
+                  ephemeral-storage: "256Mi"
+              env:
+                - name: NAMESPACE
+                  value: "default"
+                - name: OPT_IN_ANNOTATION
+                  value: "rebalance.gke.io/enabled=true"
+                - name: CHECK_PDB
+                  value: "true"
+                - name: MAX_REBALANCES_PER_RUN
+                  value: "1"
+                - name: CLEANUP_SNAPSHOT
+                  value: "true"
+                - name: NODE_DELETE_TIMEOUT
+                  value: "900"
+                - name: POD_READY_TIMEOUT
+                  value: "360"
+                - name: SNAPSHOT_CLASS
+                  value: "gke-pd-snapshot-class"
+                - name: TMPDIR
+                  value: "/tmp"
+                - name: HOME
+                  value: "/tmp"
+                - name: KUBECACHEDIR
+                  value: "/tmp/.kube/cache"
+              volumeMounts:
+                - name: rebalancer-script
+                  mountPath: /scripts
+                  readOnly: true
+                - name: tmp-dir
+                  mountPath: /tmp
+          volumes:
+            - name: rebalancer-script
+              configMap:
+                name: crossgen-rebalancer-script
+            - name: tmp-dir
+              emptyDir:
+                sizeLimit: 64Mi

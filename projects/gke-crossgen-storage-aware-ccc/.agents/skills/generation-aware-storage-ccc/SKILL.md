@@ -672,8 +672,9 @@ Once the user provides their choices:
         3. Simulating a regional capacity stockout by scaling the StatefulSet
            replicas and verifying fallback to `n2` nodes with `pd-balanced` boot
            disks without mount deadlocks.
-        4. Verifying cross-generation storage migration using CSI
-           `VolumeSnapshot` rebalancing with `demo/rebalance_capacity_watcher.sh`.
+        4. Verifying cross-generation storage migration using the Day-2
+           rebalancer `CronJob` (`demo/rebalancer-cronjob.yaml` and
+           `demo/rebalance_capacity_watcher.sh`).
     - **If the user answers NO (or already has existing workloads):** Provide
       concise guidance on how their existing workloads can consume the newly
       deployed resources:
