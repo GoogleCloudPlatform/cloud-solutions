@@ -111,6 +111,10 @@ you need:
     - Compute Instance Admin (v1) (`roles/compute.instanceAdmin.v1`)
     - Compute Storage Admin (`roles/compute.storageAdmin`)
     - Service Account User (`roles/iam.serviceAccountUser`)
+    - Project IAM Admin (`roles/resourcemanager.projectIamAdmin`) or Security
+      Admin (`roles/iam.securityAdmin`) to bind `roles/compute.viewer` to the
+      rebalancer Workload Identity Federation principal (omit by passing
+      `-var="enable_rebalancer_wif=false"` to `terraform apply`)
 - The
   [Google Cloud command-line interface (CLI)](https://cloud.google.com/sdk/docs/install)
   (`gcloud` 480.0.0 or later), `kubectl` (1.30 or later),

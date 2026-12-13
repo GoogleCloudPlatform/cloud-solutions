@@ -14,6 +14,7 @@
 
 locals {
   services = toset([
+    "cloudresourcemanager.googleapis.com",
     "compute.googleapis.com",
     "container.googleapis.com",
   ])
@@ -142,4 +143,24 @@ resource "google_compute_reservation" "c4_reservation" {
   }
 
   depends_on = [google_project_service.required_apis]
+}
+
+# Direct Workload Identity Federation (WIF) principal binding for the
+# in-cluster Day-2 Rebalancer CronJob. For production or shared multi-cluster
+# projects, deploy the rebalancer in a dedicated namespace (because WIF
+# identity sameness spans clusters in a project) and replace
+# roles/compute.viewer with a custom role scoped to compute.reservations.list,
+# compute.advice.capacity, and compute.disks.get.
+data "google_project" "current" {
+  count      = var.enable_rebalancer_wif ? 1 : 0
+  project_id = var.project_id
+  depends_on = [google_project_service.required_apis]
+}
+
+resource "google_project_iam_member" "rebalancer_compute_viewer" {
+  count      = var.enable_rebalancer_wif ? 1 : 0
+  project    = var.project_id
+  role       = "roles/compute.viewer"
+  member     = "principal://iam.googleapis.com/projects/${data.google_project.current[0].number}/locations/global/workloadIdentityPools/${var.project_id}.svc.id.goog/subject/ns/${var.rebalancer_namespace}/sa/${var.rebalancer_ksa_name}"
+  depends_on = [google_container_cluster.autopilot_cluster]
 }

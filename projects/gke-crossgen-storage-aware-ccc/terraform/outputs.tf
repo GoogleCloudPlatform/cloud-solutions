@@ -36,3 +36,8 @@ output "reservation_zone" {
   description = "The Google Cloud zone hosting the C4 instance reservation."
   value       = local.reservation_zone
 }
+
+output "rebalancer_wif_principal" {
+  description = "The Workload Identity Federation principal bound to roles/compute.viewer for the Day-2 Rebalancer CronJob."
+  value       = length(google_project_iam_member.rebalancer_compute_viewer) > 0 ? google_project_iam_member.rebalancer_compute_viewer[0].member : "none"
+}
