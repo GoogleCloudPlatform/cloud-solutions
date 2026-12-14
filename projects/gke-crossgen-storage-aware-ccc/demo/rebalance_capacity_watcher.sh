@@ -933,20 +933,27 @@ check_target_capacity() {
                 ($std.vcpu | tonumber) as $vcpu
                 | (
                     if $std.series == "c4" then
-                      if $std.tier == "highcpu" then 1.875
-                      elif $std.tier == "standard" then 3.75
-                      elif $std.tier == "highmem" then 7.5
-                      else 4 end
+                      if $std.tier == "highcpu" then ($vcpu * 2)
+                      elif $std.tier == "standard" then (if $vcpu == 2 then 7 else ($vcpu * 3.75) end)
+                      elif $std.tier == "highmem" then (if $vcpu == 2 then 15 else ($vcpu * 7.75) end)
+                      else ($vcpu * 4) end
+                    elif $std.series == "c4d" then
+                      if $std.tier == "highcpu" then (if $vcpu == 2 then 3 elif $vcpu == 4 then 7 else ($vcpu * 1.875) end)
+                      elif $std.tier == "standard" then (if $vcpu == 2 then 7 elif $vcpu == 4 then 15 else ($vcpu * 3.875) end)
+                      elif $std.tier == "highmem" then (if $vcpu == 2 then 15 elif $vcpu == 4 then 31 else ($vcpu * 7.875) end)
+                      else ($vcpu * 4) end
                     else
-                      if $std.tier == "highcpu" then 2
-                      elif $std.tier == "standard" then 4
-                      elif $std.tier == "highmem" then 8
-                      elif $std.tier == "megamem" then 14
-                      elif $std.tier == "ultramem" then 24
-                      else 4 end
+                      $vcpu * (
+                        if $std.tier == "highcpu" then 2
+                        elif $std.tier == "standard" then 4
+                        elif $std.tier == "highmem" then 8
+                        elif $std.tier == "megamem" then 14
+                        elif $std.tier == "ultramem" then 24
+                        else 4 end
+                      )
                     end
-                  ) as $gb_per_vcpu
-                | ($vcpu >= $min_cores) and (($vcpu * $gb_per_vcpu) >= $min_mem)
+                  ) as $mem_gb
+                | ($vcpu >= $min_cores) and ($mem_gb >= $min_mem)
               else
                 true
               end

@@ -155,7 +155,9 @@ output_json() {
   local pod_requests
   pod_requests=$(kubectl get pods -A --request-timeout=5s -o jsonpath='{range .items[*].spec.containers[*]}{.resources.requests.cpu}{"|"}{.resources.requests.memory}{"\n"}{end}' 2>/dev/null | awk '$0 != "|" && count < 50 { print; count++ }' || echo "none")
 
-  # Collect regional CPU quotas if region and gcloud are available
+  # Collect regional CPU quotas if region and gcloud are available.
+  # C4 and N4 use Cloud Quotas CPUS_PER_VM_FAMILY (vm_family="C4"/"N4")
+  # rather than C4_CPUS/N4_CPUS in `gcloud compute regions describe`.
   local quotas_json="null"
   local gcloud_proj_args=()
   if [[ -n "${ctx_project}" ]]; then
@@ -166,7 +168,7 @@ output_json() {
     local quota_raw
     quota_raw=$(gcloud compute regions describe "${target_region}" "${gcloud_proj_args[@]}" --format="json(quotas)" 2>/dev/null || echo "")
     if [[ -n "${quota_raw}" ]]; then
-      quotas_json=$(echo "${quota_raw}" | jq -c '[.quotas[]? | select(.metric | test("^((C4|N4|N2|C3)_CPUS|CPUS|PREEMPTIBLE_CPUS)$")) | {metric: .metric, limit: .limit, usage: .usage}]' 2>/dev/null || echo "null")
+      quotas_json=$(echo "${quota_raw}" | jq -c '[.quotas[]? | select(.metric | test("^((N2|C3)_CPUS|CPUS|PREEMPTIBLE_CPUS)$")) | {metric: .metric, limit: .limit, usage: .usage}]' 2>/dev/null || echo "null")
     fi
   fi
 

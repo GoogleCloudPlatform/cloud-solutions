@@ -22,60 +22,7 @@ declarative volume tuning, and Container Storage Interface (CSI) snapshot
 rebalancing across GKE Autopilot and GKE Standard clusters with Node
 Auto-Provisioning (NAP) enabled.
 
-```mermaid
-flowchart TB
-    subgraph AgentSkill ["Agent Skill (.agents/skills/generation-aware-storage-ccc)"]
-        Discovery["Cluster and Compute Engine catalog discovery"]
-        Validator["Catalog sizing check, server dry-run, Monitoring dashboard"]
-    end
-
-    subgraph ControlPlane ["GKE scheduling and storage policy"]
-        CCC["Stateful ComputeClass (optimizeRulePriority: false)"]
-        CCCStateless["Stateless ComputeClass (optimizeRulePriority: true, optional)"]
-        SC["Dynamic StorageClass (WaitForFirstConsumer + topology)"]
-        VAC["VolumeAttributesClass (live Hyperdisk IOPS and throughput)"]
-    end
-
-    subgraph PrimaryTier ["Preferred Gen4 tier (reserved C4 capacity)"]
-        C4Node["c4-standard-4 node (hyperdisk-balanced boot disk)"]
-        Broker0["kafka-cluster-0"]
-        HD0["hyperdisk-balanced PVC (tuned to 6000 IOPS)"]
-    end
-
-    subgraph FallbackTier ["Fallback Gen2 tier (on-demand N2 during stockout)"]
-        N2Node["n2-standard-4 node (pd-balanced boot disk)"]
-        Broker1["kafka-cluster-1"]
-        PD1["pd-balanced PVC"]
-    end
-
-    subgraph Day2 ["Day-2 capacity recovery (PDB + health-gated CronJob)"]
-        CronJob["rebalancer-cronjob.yaml + rebalance_capacity_watcher.sh"]
-        Reattach["Same-disk fast path (quiesce and reattach in same zone)"]
-        Snap["CSI VolumeSnapshot -> new hyperdisk-balanced PVC on C4"]
-    end
-
-    Discovery --> Validator
-    Validator --> CCC
-    Validator --> CCCStateless
-    Validator --> SC
-    Validator --> VAC
-
-    CCC --> C4Node
-    CCC --> N2Node
-    SC --> HD0
-    SC --> PD1
-    VAC --> HD0
-
-    Broker0 --> C4Node
-    Broker0 --> HD0
-    Broker1 --> N2Node
-    Broker1 --> PD1
-
-    PD1 --> CronJob
-    CronJob --> Reattach
-    CronJob --> Snap
-    Snap --> C4Node
-```
+![Generation-aware storage provisioning architecture](images/architecture.png)
 
 ### Components
 

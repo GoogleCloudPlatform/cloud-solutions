@@ -197,9 +197,12 @@ readiness:
       `n2`, `c4`).
     - Active container CPU and memory request ratios.
     - Existing StorageClasses and their `volumeBindingMode`.
-    - Regional CPU quotas (`C4_CPUS`, `N4_CPUS`, `N2_CPUS`, `C3_CPUS`, `CPUS`,
-      and `PREEMPTIBLE_CPUS`) to detect regional capacity constraints or missing
-      quotas upfront.
+    - Regional CPU quotas returned by `gcloud compute regions describe`
+      (`N2_CPUS`, `C3_CPUS`, `CPUS`, and `PREEMPTIBLE_CPUS`). Note that `C4`
+      and `N4` track CPU quotas under Cloud Quotas `CPUS_PER_VM_FAMILY`
+      (`vm_family="C4"` or `"N4"`) rather than `C4_CPUS` or `N4_CPUS` in
+      `regions describe`, so absence from `regionalQuotas` does not indicate
+      zero quota.
     - Active `READY` Compute Engine reservations in the cluster region
       (`reservations`: name, zone, `machineType`, `count`, `inUseCount`,
       `specificReservationRequired`, and resolved `guestCpus`/`memoryGb`).

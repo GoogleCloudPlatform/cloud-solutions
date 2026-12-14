@@ -25,15 +25,6 @@ node fallback:
 histogram_quantile(0.95, sum(rate(storage_operation_duration_seconds_bucket{operation_name=~"volume_attach|volume_detach"}[5m])) by (le, operation_name))
 ```
 
-In Google Cloud Monitoring MQL:
-
-```mql
-fetch k8s_node
-| metric 'kubernetes.io/internal/addons/storage/csi_operation_duration_seconds'
-| filter operation_name == 'volume_attach'
-| group_by [operation_name], 5m, percentile(95)
-```
-
 ## 2. Dynamic VolumeAttributesClass (VAC) Mutation Status
 
 Monitor driver volume modification calls and identify rate limiting or failure
@@ -52,17 +43,44 @@ across fallback generations:
 histogram_quantile(0.90, sum(rate(cluster_autoscaler_cluster_safe_to_autoscale_duration_seconds_bucket[5m])) by (le))
 ```
 
-## 4. Hyperdisk IOPS vs. Quota Utilization
+## 4. Hyperdisk Balanced Quota Utilization
 
-Monitor regional Hyperdisk Balanced provisioned gigabytes against regional quota
-ceiling:
+Monitor regional Hyperdisk Balanced capacity (`HDB-TOTAL-GB`) usage against
+the regional quota limit in Cloud Monitoring PromQL (consumer quota allocation
+samples emit infrequently, so use a `24h` lookback):
 
-```mql
-fetch consumer_quota
-| metric 'quota.googleapis.com/allocation/usage'
-| filter resource_name =~ '.*HYPERDISK_BALANCED_GB.*'
-| group_by [resource_name], 1h, max(val())
+```promql
+max by (project_id, location) (
+  last_over_time(
+    serviceruntime_googleapis_com:quota_allocation_usage{
+      monitored_resource="consumer_quota",
+      project_id="<PROJECT_ID>",
+      service="compute.googleapis.com",
+      quota_metric="compute.googleapis.com/hyperdisk_balanced_total_storage",
+      location="<REGION>"
+    }[24h]
+  )
+)
 ```
+
+```promql
+max by (project_id, location) (
+  last_over_time(
+    serviceruntime_googleapis_com:quota_limit{
+      monitored_resource="consumer_quota",
+      project_id="<PROJECT_ID>",
+      service="compute.googleapis.com",
+      quota_metric="compute.googleapis.com/hyperdisk_balanced_total_storage",
+      location="<REGION>"
+    }[24h]
+  )
+)
+```
+
+For zonal IOPS (`HDB-TOTAL-IOPS`) and throughput (`HDB-TOTAL-THROUGHPUT`)
+quotas, substitute `location="<ZONE>"` and query
+`compute.googleapis.com/hyperdisk_balanced_total_provisioned_iops` or
+`compute.googleapis.com/hyperdisk_balanced_total_provisioned_throughput`.
 
 ## 5. Custom ComputeClass fallback, status, and scheduling diagnostics
 
