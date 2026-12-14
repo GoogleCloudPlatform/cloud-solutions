@@ -16,14 +16,14 @@
 FROM mcr.microsoft.com/dotnet/sdk:8.0 AS build
 WORKDIR /src
 
-# Copy csproj and restore dependencies
-COPY ["ContosoUniversity/ContosoUniversity.csproj", "ContosoUniversity/"]
-RUN dotnet restore "ContosoUniversity/ContosoUniversity.csproj"
+# Copy csproj and lock file and restore dependencies
+COPY ["ContosoUniversity/ContosoUniversity.csproj", "ContosoUniversity/packages.lock.json", "ContosoUniversity/"]
+RUN dotnet restore --locked-mode "ContosoUniversity/ContosoUniversity.csproj"
 
 # Copy remaining source code and publish release build
 COPY ContosoUniversity/ ContosoUniversity/
 WORKDIR "/src/ContosoUniversity"
-RUN dotnet publish "ContosoUniversity.csproj" -c Release -o /app/publish /p:UseAppHost=false
+RUN dotnet publish "ContosoUniversity.csproj" -c Release -o /app/publish /p:UseAppHost=false --no-restore
 
 # Runtime stage
 FROM mcr.microsoft.com/dotnet/aspnet:8.0 AS final
