@@ -111,9 +111,7 @@
                       "alignmentPeriod": "60s",
                       "perSeriesAligner": "ALIGN_RATE",
                       "crossSeriesReducer": "REDUCE_SUM",
-                      "groupByFields": [
-                        "metric.label.\"storage_type\""
-                      ]
+                      "groupByFields": ["metric.label.\"storage_type\""]
                     }
                   }
                 },
@@ -130,9 +128,7 @@
                       "alignmentPeriod": "60s",
                       "perSeriesAligner": "ALIGN_RATE",
                       "crossSeriesReducer": "REDUCE_SUM",
-                      "groupByFields": [
-                        "metric.label.\"storage_type\""
-                      ]
+                      "groupByFields": ["metric.label.\"storage_type\""]
                     }
                   }
                 },
@@ -169,9 +165,7 @@
                       "alignmentPeriod": "60s",
                       "perSeriesAligner": "ALIGN_RATE",
                       "crossSeriesReducer": "REDUCE_SUM",
-                      "groupByFields": [
-                        "metric.label.\"storage_type\""
-                      ]
+                      "groupByFields": ["metric.label.\"storage_type\""]
                     }
                   }
                 },
@@ -279,9 +273,7 @@
         "widget": {
           "title": "Cluster Autoscaler Visibility and NotTriggerScaleUp Logs",
           "logsPanel": {
-            "resourceNames": [
-              "projects/__PROJECT_ID__"
-            ],
+            "resourceNames": ["projects/__PROJECT_ID__"],
             "filter": "resource.labels.cluster_name=\"__CLUSTER_NAME__\" AND ((log_id(\"container.googleapis.com/cluster-autoscaler-visibility\") AND (jsonPayload.decision.scaleUp:* OR jsonPayload.noDecisionStatus.noScaleUp:*)) OR (log_id(\"events\") AND jsonPayload.reason=\"NotTriggerScaleUp\"))"
           }
         }

@@ -45,8 +45,8 @@ histogram_quantile(0.90, sum(rate(cluster_autoscaler_cluster_safe_to_autoscale_d
 
 ## 4. Hyperdisk Balanced Quota Utilization
 
-Monitor regional Hyperdisk Balanced capacity (`HDB-TOTAL-GB`) usage against
-the regional quota limit in Cloud Monitoring PromQL (consumer quota allocation
+Monitor regional Hyperdisk Balanced capacity (`HDB-TOTAL-GB`) usage against the
+regional quota limit in Cloud Monitoring PromQL (consumer quota allocation
 samples emit infrequently, so use a `24h` lookback):
 
 ```promql
@@ -155,8 +155,8 @@ quantile by (namespace_name) (
 
 ### Fallback node distribution by machine family
 
-Detect nodes and stateful replicas running on fallback machine generations across
-all GKE versions:
+Detect nodes and stateful replicas running on fallback machine generations
+across all GKE versions:
 
 ```promql
 count by (label_cloud_google_com_compute_class, label_cloud_google_com_machine_family) (kube_node_labels)

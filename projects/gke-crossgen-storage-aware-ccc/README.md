@@ -30,29 +30,29 @@ Auto-Provisioning (NAP) enabled.
   Cloud (VPC) network and subnetwork with Private Google Access enabled, a Cloud
   Router and Cloud Network Address Translation (NAT) gateway for private-node
   outbound egress, a GKE Autopilot cluster with private nodes in the `REGULAR`
-  release channel, a single-instance `c4-standard-4` Compute Engine
-  reservation (`specific_reservation_required = false`) to trigger a
-  deterministic capacity stockout when scaling beyond one broker, and a Direct
-  Workload Identity Federation IAM binding (`roles/compute.viewer`) for the
+  release channel, a single-instance `c4-standard-4` Compute Engine reservation
+  (`specific_reservation_required = false`) to trigger a deterministic capacity
+  stockout when scaling beyond one broker, and a Direct Workload Identity
+  Federation IAM binding (`roles/compute.viewer`) for the
   `crossgen-stateful-rebalancer` Kubernetes `ServiceAccount`.
 - **Agent Skill (`.agents/skills/generation-aware-storage-ccc/`)**: Discovers
   the active GKE cluster operating mode and live Compute Engine machine-type and
   reservation catalogs, interviews you for workload requirements, synthesizes
   workload-scoped stateful (`general-crossgen-cc`,
-  `optimizeRulePriority: false`) and stateless
-  (`general-crossgen-stateless-cc`, `optimizeRulePriority: true`) `ComputeClass`
-  manifests, late-binding `StorageClass`, `VolumeAttributesClass` (VAC), and an
-  optional Cloud Monitoring dashboard, verifies catalog sizing and reservation
-  parity, runs server-side dry-runs, and applies the manifests after approval.
+  `optimizeRulePriority: false`) and stateless (`general-crossgen-stateless-cc`,
+  `optimizeRulePriority: true`) `ComputeClass` manifests, late-binding
+  `StorageClass`, `VolumeAttributesClass` (VAC), and an optional Cloud
+  Monitoring dashboard, verifies catalog sizing and reservation parity, runs
+  server-side dry-runs, and applies the manifests after approval.
 - **Stateful demo workload and Day-2 automation (`demo/`)**: Includes a
   replicated Apache Kafka KRaft `StatefulSet` (`kafka-cluster.yaml`) with the
   `rebalance.gke.io/enabled: "true"` opt-in annotation and a `policy/v1`
   `PodDisruptionBudget` (`kafka-cluster-pdb`), an In-Sync Replicas (ISR) and
-  sequence-gap verification helper (`kafka_data_continuity.sh`), a least-privilege
-  Day-2 `CronJob` (`rebalancer-cronjob.yaml`), and `rebalance_capacity_watcher.sh`
-  to walk higher-priority tiers (`0 .. k-1`), enforce `PodDisruptionBudget` and
-  health gates, and promote stranded Gen2 brokers back to Gen4 Hyperdisk volumes
-  when C4 capacity returns.
+  sequence-gap verification helper (`kafka_data_continuity.sh`), a
+  least-privilege Day-2 `CronJob` (`rebalancer-cronjob.yaml`), and
+  `rebalance_capacity_watcher.sh` to walk higher-priority tiers (`0 .. k-1`),
+  enforce `PodDisruptionBudget` and health gates, and promote stranded Gen2
+  brokers back to Gen4 Hyperdisk volumes when C4 capacity returns.
 
 ## Requirements
 

@@ -28,9 +28,9 @@ generation-aware GKE compute and storage provisioning.
 - **CRD Field Contract (`cloud.google.com/v1` `ComputeClass`)**: Follow the
   official
   [GKE ComputeClass CRD reference](https://docs.cloud.google.com/kubernetes-engine/docs/reference/crds/computeclass)
-  (or inspect live cluster definitions using `kubectl explain computeclass.spec`).
-  Configure boot disk type with the flat field
-  `spec.priorities[].storage.bootDiskType` (never nested
+  (or inspect live cluster definitions using
+  `kubectl explain computeclass.spec`). Configure boot disk type with the flat
+  field `spec.priorities[].storage.bootDiskType` (never nested
   `storage.bootDisk.diskType`), and configure image streaming under
   `spec.nodePoolConfig.imageStreaming.enabled` (never top-level
   `spec.imageStreaming`). For dynamic CSI storage parameters, see the
@@ -75,15 +75,15 @@ generation-aware GKE compute and storage provisioning.
 
 ### Decoupling IOPS from Raw Storage Capacity
 
-- On legacy Persistent Disk, provisioned IOPS scales strictly with capacity
-  (for example, a 10 GiB disk yields only ~6 IOPS/GiB on `pd-balanced`,
-  prompting disk size over-provisioning).
+- On legacy Persistent Disk, provisioned IOPS scales strictly with capacity (for
+  example, a 10 GiB disk yields only ~6 IOPS/GiB on `pd-balanced`, prompting
+  disk size over-provisioning).
 - Hyperdisk Balanced includes a free baseline of 3,000 IOPS and 140 MiB/s per
-  volume and bills additional IOPS and throughput independently of GiB
-  capacity (within `MAX(140, IOPS / 256)` to `MIN(2,400, IOPS / 4)` MiB/s),
-  using `VolumeAttributesClass` to match workload targets without capacity bloat.
-- Hyperdisk charges continue while volumes remain detached, so clean up
-  detached fallback PVCs and temporary CSI snapshots (`CLEANUP_SNAPSHOT=true` in
+  volume and bills additional IOPS and throughput independently of GiB capacity
+  (within `MAX(140, IOPS / 256)` to `MIN(2,400, IOPS / 4)` MiB/s), using
+  `VolumeAttributesClass` to match workload targets without capacity bloat.
+- Hyperdisk charges continue while volumes remain detached, so clean up detached
+  fallback PVCs and temporary CSI snapshots (`CLEANUP_SNAPSHOT=true` in
   automated loops).
 
 ### Workload-aware capacity rebalancing (stateless vs. stateful)
@@ -97,8 +97,8 @@ generation-aware GKE compute and storage provisioning.
   health checks (such as replication lag or consensus quorum), stalls on
   restrictive `PodDisruptionBudget` rules, and cannot attach bound `pd-balanced`
   PVCs to Gen 4 nodes (emitting recurring `NotTriggerScaleUp` events).
-- **Scheduled Day-2 stateful promotion:** Pair stateful `ComputeClass`
-  resources with an in-cluster Day-2 Rebalancer CronJob that verifies
+- **Scheduled Day-2 stateful promotion:** Pair stateful `ComputeClass` resources
+  with an in-cluster Day-2 Rebalancer CronJob that verifies
   `PodDisruptionBudget` headroom (`disruptionsAllowed >= 1`) and application
   health hooks, skips CSI snapshots on same-storage, same-zone moves (`n4` to
   `c4` on `hyperdisk-balanced`), and uses CSI `VolumeSnapshot` hydration across
@@ -116,13 +116,13 @@ generation-aware GKE compute and storage provisioning.
 
 - Boot-disk CMEK (`spec.priorities[].storage.bootDiskKMSKey`) cannot be enabled
   or modified on an existing GKE node pool after creation. Configure
-  `bootDiskKMSKey` on every priority rule and `parameters.disk-encryption-kms-key`
-  on the dynamic `StorageClass` (`pd.csi.storage.gke.io`) before Day-0
-  deployment.
+  `bootDiskKMSKey` on every priority rule and
+  `parameters.disk-encryption-kms-key` on the dynamic `StorageClass`
+  (`pd.csi.storage.gke.io`) before Day-0 deployment.
 - Grant the Compute Engine Service Agent
-  `roles/cloudkms.cryptoKeyEncrypterDecrypter` on the Cloud KMS key so Persistent
-  Disk, Hyperdisk, and CSI `VolumeSnapshot` hydration succeed across zones and
-  generations.
+  `roles/cloudkms.cryptoKeyEncrypterDecrypter` on the Cloud KMS key so
+  Persistent Disk, Hyperdisk, and CSI `VolumeSnapshot` hydration succeed across
+  zones and generations.
 
 ### Declarative shape and scale-out governance
 
@@ -135,8 +135,8 @@ generation-aware GKE compute and storage provisioning.
 ### Custom VM shape, catalog sizing, and reservation parity
 
 - Adhere strictly to series-specific custom VM shape rules to avoid Compute
-  Engine provisioning errors: C4 does not support custom shapes, N4 supports
-  2–8 GB/vCPU, and N2/E2 support 0.5–8 GB/vCPU.
+  Engine provisioning errors: C4 does not support custom shapes, N4 supports 2–8
+  GB/vCPU, and N2/E2 support 0.5–8 GB/vCPU.
 - Never assume all Compute Engine `-standard` machine families provide
   `4 GiB/vCPU`. For example, `c4-standard-4` and `c4d-standard-4` provide
   `15 GiB` (`15360 MiB`), and `c4-standard-2` provides `7 GiB` (`7168 MiB`).
