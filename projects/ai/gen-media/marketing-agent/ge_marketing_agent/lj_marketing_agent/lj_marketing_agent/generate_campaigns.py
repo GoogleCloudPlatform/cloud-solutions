@@ -315,7 +315,7 @@ def generate_campaigns_xml(
 
         try:
             response = client.models.generate_content(
-                model="gemini-3.1-pro-preview",
+                model="gemini-4-neon",
                 contents=[
                     types.Content(
                         role="user",
@@ -323,7 +323,6 @@ def generate_campaigns_xml(
                     )
                 ],
                 config=types.GenerateContentConfig(
-                    temperature=0.7,
                     max_output_tokens=32768,
                     tools=[types.Tool(google_search=types.GoogleSearch())],
                 ),

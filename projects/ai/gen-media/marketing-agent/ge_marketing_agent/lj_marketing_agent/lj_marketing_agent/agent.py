@@ -1706,7 +1706,7 @@ async def generate_product_fidelity_prompt(tool_context: ToolContext) -> dict:
         )
         search_response = await asyncio.to_thread(
             search_client.models.generate_content,
-            model="gemini-3.1-pro-preview",
+            model="gemini-4-neon",
             contents=[
                 types.Content(
                     role="user",
@@ -1714,8 +1714,10 @@ async def generate_product_fidelity_prompt(tool_context: ToolContext) -> dict:
                 )
             ],
             config=types.GenerateContentConfig(
-                temperature=0.2,
                 max_output_tokens=2048,
+                thinking_config=types.ThinkingConfig(
+                    thinking_level=types.ThinkingLevel.LOW
+                ),
                 tools=[types.Tool(google_search=types.GoogleSearch())],
             ),
         )
@@ -2576,9 +2578,9 @@ async def get_video_ads_for_audience(
 # Full Video Ad Pipeline
 # ============================================================
 
-STORYLINE_MODEL = "gemini-3.1-pro-preview"
+STORYLINE_MODEL = "gemini-4-neon"
 LYRIA_MODEL = "lyria-3-pro-preview"
-OMNI_VIDEO_MODEL = "gemini-omni-flash-preview"
+OMNI_VIDEO_MODEL = "gemini-omni-1.2-flash"
 
 _VEO_SENSITIVE_WORDS = [
     "surveillance",
@@ -2825,9 +2827,7 @@ async def _generate_storyline(
             client,
             STORYLINE_MODEL,
             prompt,
-            config=types.GenerateContentConfig(
-                temperature=1.0, top_p=0.95, max_output_tokens=8192
-            ),
+            config=types.GenerateContentConfig(max_output_tokens=8192),
             label="storyline",
         )
         raw = response.text.strip()
@@ -3841,7 +3841,7 @@ async def _generate_full_video_ad(
                     *images_input,
                 ],
             )
-            for step in interaction.steps:
+            for step in getattr(interaction, "steps", None) or []:
                 step_type = (
                     step.get("type")
                     if isinstance(step, dict)
@@ -3879,6 +3879,16 @@ async def _generate_full_video_ad(
                             break
                     if video_bytes:
                         break
+            if not video_bytes:
+                # Gemini Omni 1.2 Flash returns the clip on output_video.
+                output_video = getattr(interaction, "output_video", None)
+                video_data = getattr(output_video, "data", None)
+                if video_data:
+                    video_bytes = (
+                        video_data
+                        if isinstance(video_data, bytes)
+                        else base64.b64decode(video_data)
+                    )
             if video_bytes:
                 break
             log_message(
@@ -4152,11 +4162,13 @@ async def generate_text_ad(
     try:
         response = await _retry_generate_content(
             client,
-            "gemini-3.1-pro-preview",
+            "gemini-4-neon",
             prompt,
             config=types.GenerateContentConfig(
-                temperature=0.8,
                 max_output_tokens=1024,
+                thinking_config=types.ThinkingConfig(
+                    thinking_level=types.ThinkingLevel.LOW
+                ),
                 response_mime_type="application/json",
             ),
             label="text-ad",
@@ -4536,7 +4548,7 @@ async def publish_to_google_ads(
 
 root_agent = Agent(
     name="marketing_agent",
-    model="gemini-3.1-pro-preview",
+    model="gemini-4-neon",
     instruction=_dynamic_instruction_provider,
     description="Combined Marketing Campaign Agent for generating image ads and video ads. "
     "Combines retail analytics, trend analysis, brand-aware creative direction, "

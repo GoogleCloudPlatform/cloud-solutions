@@ -8,8 +8,7 @@ description: "Cinematic video ad storytelling expertise. Covers 3-act narrative 
 ## 10-Second Commercial Video Ads (Gemini Omni Single-Shot)
 
 Each video ad is a 10-second single-shot cinematic ad generated via Gemini Omni
-(`gemini-omni-flash-preview`), integrating voiceover narration and ambient
-music.
+(`gemini-omni-1.2-flash`), integrating voiceover narration and ambient music.
 
 ### Act 1: SETUP (0-3s)
 

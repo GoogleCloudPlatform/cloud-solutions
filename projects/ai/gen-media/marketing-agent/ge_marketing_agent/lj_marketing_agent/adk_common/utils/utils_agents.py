@@ -328,7 +328,7 @@ def transfer_reference_to_gcs(
     )
 
 
-def agentspace_print(context: CallbackContext, message: str) -> None:
+def ui_print(context: CallbackContext, message: str) -> None:
     context.state[CONTEXT_UI_PREFIX] = message
     log_message(f"Printed UI Message: {message}", Severity.INFO)
 

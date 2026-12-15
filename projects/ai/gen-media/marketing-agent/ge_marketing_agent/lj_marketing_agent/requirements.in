@@ -1,4 +1,4 @@
-google-genai==2.16.0
+google-genai==2.34.0
 google-cloud-aiplatform==1.163.0
 google-cloud-bigquery==3.42.2
 pydantic==2.13.4

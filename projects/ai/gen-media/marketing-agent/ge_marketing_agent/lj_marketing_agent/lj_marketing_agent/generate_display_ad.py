@@ -282,7 +282,7 @@ async def generate_display_ad(
             )
             return {"status": "failed", "detail": error_msg}
 
-        utils_agents.agentspace_print(tool_context, "Generating Display Ad...")
+        utils_agents.ui_print(tool_context, "Generating Display Ad...")
 
         # Use dynamic URIs from session state if available, otherwise fall back to env vars
         final_product_uri = tool_context.state.get(

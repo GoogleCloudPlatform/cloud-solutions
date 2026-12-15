@@ -40,7 +40,7 @@ class TrendSpotter:
 
         self.agent = Agent(
             name="trend_spotter",
-            model="gemini-3.1-pro-preview",
+            model="gemini-4-neon",
             instruction=self.prompt_template,
             tools=[self.search_trends],
         )
@@ -72,7 +72,7 @@ class TrendSpotter:
             )
 
             response = client.models.generate_content(
-                model="gemini-3.1-pro-preview",
+                model="gemini-4-neon",
                 contents=[
                     genai_types.Content(
                         role="user",
@@ -80,7 +80,6 @@ class TrendSpotter:
                     )
                 ],
                 config=genai_types.GenerateContentConfig(
-                    temperature=0.3,
                     max_output_tokens=4096,
                     tools=[
                         genai_types.Tool(

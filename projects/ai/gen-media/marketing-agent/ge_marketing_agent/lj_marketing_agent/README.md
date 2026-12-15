@@ -71,7 +71,7 @@ Enable these APIs on your GCP project:
 
 | API                  | Purpose                                     |
 | :------------------- | :------------------------------------------ |
-| Vertex AI            | Gemini, VEO, Lyria models                   |
+| Gemini platform API  | Gemini, Gemini Omni, Lyria models           |
 | Cloud Storage        | Asset storage (images, videos, music)       |
 | BigQuery             | Product catalog, inventory, sales analytics |
 | Cloud Text-to-Speech | Voiceover generation (Chirp3-HD)            |
@@ -90,12 +90,12 @@ The agent reads product and inventory data from BigQuery:
 
 Your service account or user credentials need:
 
-| Role                        | Purpose                |
-| :-------------------------- | :--------------------- |
-| `roles/aiplatform.user`     | Vertex AI model access |
-| `roles/storage.objectAdmin` | GCS read/write         |
-| `roles/bigquery.dataViewer` | BigQuery queries       |
-| `roles/texttospeech.user`   | Cloud TTS              |
+| Role                        | Purpose                      |
+| :-------------------------- | :--------------------------- |
+| `roles/aiplatform.user`     | Gemini platform model access |
+| `roles/storage.objectAdmin` | GCS read/write               |
+| `roles/bigquery.dataViewer` | BigQuery queries             |
+| `roles/texttospeech.user`   | Cloud TTS                    |
 
 ### System Dependencies
 
@@ -109,13 +109,34 @@ Your service account or user credentials need:
 
 | Model                            | Status                |
 | :------------------------------- | :-------------------- |
-| `gemini-3.1-pro-preview`         | Generally available   |
-| `gemini-3.1-flash-image-preview` | Generally available   |
-| `veo-3.1-generate-001`           | Requires allowlisting |
+| `gemini-4-neon`                  | Generally available   |
+| `gemini-3.1-flash-image`         | Generally available   |
+| `gemini-omni-1.2-flash`          | Generally available   |
 | `lyria-3-pro-preview`            | Requires allowlisting |
 | `gemini-2.5-pro-tts` (Chirp3-HD) | Generally available   |
 
-If VEO or Lyria are not enabled, the agent handles failures gracefully.
+If Lyria is not enabled, the agent handles failures gracefully.
+
+### Model and Location Settings
+
+Set these values in your `.env` file so that the agent uses the models listed
+above:
+
+| Variable                             | Value                                            |
+| :----------------------------------- | :----------------------------------------------- |
+| `GOOGLE_CLOUD_LOCATION`              | `global`                                         |
+| `IMAGE_GENERATION_MODEL`             | `gemini-3-pro-image` or `gemini-3.1-flash-image` |
+| `LLM_GEMINI_MODEL_MARKETING_ANALYST` | `gemini-4-neon`                                  |
+
+`gemini-omni-1.2-flash` is available only in the `global` location, and
+`gemini-4-neon` is available in the `global`, `us`, and `eu` locations. The root
+agent, the trend agent, and video generation read `GOOGLE_CLOUD_LOCATION`, so
+keep it set to `global`.
+
+`gemini-4-neon` uses fixed sampling values, so the agent doesn't set
+`temperature` or `top_p` for its calls. Short responses, such as text ads, use
+the `LOW` thinking level so that thinking tokens don't use up the output token
+limit.
 
 ## Project Structure
 
@@ -188,7 +209,7 @@ price, image, logo, and reference documents.
 ### Video Pipeline (Single-Shot Gemini Omni)
 
 ```text
-Single-Shot Video Generation [gemini-omni-flash-preview] ── 10s
+Single-Shot Video Generation [gemini-omni-1.2-flash] ── 10s
 ├── Includes built-in voiceover narration (20-25 words)
 ├── Includes built-in background music
 └── Produces 10-second 16:9 commercial video ad
@@ -201,17 +222,17 @@ overlays (brand, product, tagline, price), end card overlay, logo overlay.
 
 ### Models Used
 
-| Component             | Model                                               |
-| :-------------------- | :-------------------------------------------------- |
-| Root Agent            | `gemini-3.1-pro-preview`                            |
-| Campaign Generation   | `gemini-3.1-pro-preview` + Google Search            |
-| Trend Research        | `gemini-3.1-pro-preview` + Google Search            |
-| Storyline             | `gemini-3.1-pro-preview`                            |
-| Image Ads + Keyframes | `gemini-3.1-flash-image-preview`                    |
-| Video Ads             | `gemini-omni-flash-preview` (Single-shot 10s video) |
-| Voiceover             | Built-in via Gemini Omni / `gemini-2.5-pro-tts`     |
-| Background Music      | Built-in via Gemini Omni                            |
-| Text Ads              | `gemini-3.1-pro-preview` (JSON output)              |
+| Component             | Model                                           |
+| :-------------------- | :---------------------------------------------- |
+| Root Agent            | `gemini-4-neon`                                 |
+| Campaign Generation   | `gemini-4-neon` + Google Search                 |
+| Trend Research        | `gemini-4-neon` + Google Search                 |
+| Storyline             | `gemini-4-neon`                                 |
+| Image Ads + Keyframes | `gemini-3.1-flash-image`                        |
+| Video Ads             | `gemini-omni-1.2-flash` (Single-shot 10s video) |
+| Voiceover             | Built-in via Gemini Omni / `gemini-2.5-pro-tts` |
+| Background Music      | Built-in via Gemini Omni                        |
+| Text Ads              | `gemini-4-neon` (JSON output)                   |
 
 ## Authentication
 
@@ -239,20 +260,20 @@ gcloud auth application-default login \
 
 ## Deployment
 
-### Agent Engine (Vertex AI) — Recommended
+### Agent Runtime (Gemini platform) — Recommended
 
-Deploy the agent to Vertex AI Agent Engine for production use.
+Deploy the agent to Agent Runtime on the Gemini platform for production use.
 
 #### Deployment Prerequisites
 
-- GCP project with Vertex AI API enabled
+- GCP project with the Gemini platform API enabled
 - `gcloud` CLI authenticated with sufficient permissions
 - ADK CLI v1.30.0 (v2.x Dockerfile-based deploy is incompatible with Agent
-  Engine's runtime)
+  Runtime)
 
 #### Important: Import Requirements
 
-All imports across the codebase **must use relative imports** — Agent Engine
+All imports across the codebase **must use relative imports** — Agent Runtime
 renames the package directory at deploy time, breaking absolute imports:
 
 - Within `lj_marketing_agent/`: use `from ..adk_common.utils.xxx import yyy`
@@ -278,7 +299,7 @@ python3 -m venv /tmp/adk130
 # 4. Remove .agent_engine_config.json if present (v1.30.0 auto-detects entrypoint)
 rm -f lj_marketing_agent/.agent_engine_config.json
 
-# 5. Deploy to Agent Engine
+# 5. Deploy to Agent Runtime
 cd ~/nest_demo/streamlit_demo
 /tmp/adk130/bin/adk deploy agent_engine \
   --project=<YOUR_PROJECT_ID> \
@@ -288,7 +309,7 @@ cd ~/nest_demo/streamlit_demo
 
 ```
 
-On success you'll see the deployed agent in Cloud Console > Agent Engine.
+On success you'll see the deployed agent in Cloud Console > Agent Runtime.
 
 #### Troubleshooting
 
@@ -312,9 +333,9 @@ Common issues:
 - **`requires-python` mismatch** — Set `requires-python = ">=3.11"` in
   `pyproject.toml`.
 
-### Integrate with Gemini
+### Integrate with Gemini Agent
 
-Once deployed to Agent Engine, register the agent in Gemini.
+Once deployed to Agent Runtime, register the agent in Gemini Agent.
 
 #### Step 1: Enable APIs
 

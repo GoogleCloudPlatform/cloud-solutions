@@ -24,8 +24,8 @@ PROJECT_ID = os.getenv("GOOGLE_CLOUD_PROJECT", "your-project-id")
 LOCATION = os.getenv(
     "GOOGLE_CLOUD_LOCATION", os.getenv("GOOGLE_CLOUD_REGION", "global")
 )
-GEMINI_MODEL_NAME = os.getenv("MODEL_NAME", "gemini-3.1-pro-preview")
-IMAGE_MODEL_NAME = os.getenv("IMAGE_MODEL_NAME", "gemini-3-pro-image-preview")
+GEMINI_MODEL_NAME = os.getenv("MODEL_NAME", "gemini-4-neon")
+IMAGE_MODEL_NAME = os.getenv("IMAGE_MODEL_NAME", "gemini-3-pro-image")
 
 STANDARD_GENERATION_CONFIG = {
     "response_mime_type": "application/json",
