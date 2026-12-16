@@ -12,7 +12,15 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-FROM python:3.10-slim-bookworm
+FROM python:3.14-slim-bookworm AS builder
+
+WORKDIR /app
+
+COPY requirements.txt /app/requirements.txt
+
+RUN pip install --no-cache-dir --require-hashes --prefix=/install -r /app/requirements.txt
+
+FROM python:3.14-slim-bookworm
 
 # Standard environment variables for Python
 ENV PYTHONUNBUFFERED=1 \
@@ -22,20 +30,23 @@ ENV PYTHONUNBUFFERED=1 \
 # By moving to a pure Python/Numpy serving model, we have eliminated the JVM dependency,
 # shrinking the Docker image by hundreds of megabytes and simplifying the stack.
 
+# Create an unprivileged user to run the application
+RUN useradd --create-home --no-log-init --uid 1000 --shell /sbin/nologin appuser
+
 # Set up work directory
 WORKDIR /app
 
-# Copy requirements file
-COPY requirements.txt /app/requirements.txt
-
-# Install dependencies
-RUN pip install --no-cache-dir --require-hashes -r /app/requirements.txt
+# Copy installed Python packages and binaries from builder stage
+COPY --from=builder /install /usr/local
 
 # Copy application files
-COPY main.py /app/main.py
+COPY --chown=1000:1000 main.py /app/main.py
+
+USER 1000
 
 # Expose port 8080 for Gemini Enterprise Agent Platform routing
 EXPOSE 8080
 
 # Run Uvicorn server bound to port 8080
-CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8080"]
+ENTRYPOINT ["uvicorn", "main:app"]
+CMD ["--host", "0.0.0.0", "--port", "8080"]

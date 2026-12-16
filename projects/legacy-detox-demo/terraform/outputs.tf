@@ -19,20 +19,22 @@ output "managed_spark_cluster_name" {
 
 output "bucket_name" {
   value       = google_storage_bucket.detox_bucket.name
-  description = "The name of the GCS bucket."
+  description = "The name of the Cloud Storage bucket."
 }
 
 output "predict_job_gcs_path" {
-  value       = "gs://${google_storage_bucket.detox_bucket.name}/predict_job.py"
-  description = "The GCS path to the prediction job script."
+  value       = "gs://${google_storage_bucket.detox_bucket.name}/${google_storage_bucket_object.src_files["batches/predict_job.py"].name}"
+  description = "The Cloud Storage path to the prediction job script."
 }
 
 output "project_id" {
-  value = var.project_id
+  value       = var.project_id
+  description = "The Google Cloud project ID."
 }
 
 output "region" {
-  value = var.region
+  value       = var.region
+  description = "The Google Cloud region."
 }
 
 output "inference_server_image_uri" {

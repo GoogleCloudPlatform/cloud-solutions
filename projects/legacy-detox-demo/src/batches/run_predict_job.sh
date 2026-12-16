@@ -14,6 +14,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+set -o errexit
+set -o nounset
+set -o pipefail
+
 # Default values
 PROJECT_ID=""
 REGION=""
@@ -25,28 +29,31 @@ MODEL_PATH=""
 # Parse flags
 while [[ "$#" -gt 0 ]]; do
   case $1 in
-  --project-id)
-    PROJECT_ID="$2"
-    shift
-    ;;
-  --region)
-    REGION="$2"
-    shift
-    ;;
-  --cluster)
-    CLUSTER="$2"
-    shift
-    ;;
-  --bucket-name)
-    BUCKET_NAME="$2"
-    shift
-    ;;
-  --job-path)
-    JOB_PATH="$2"
-    shift
-    ;;
-  --model-path)
-    MODEL_PATH="$2"
+  --project-id | --region | --cluster | --bucket-name | --job-path | --model-path)
+    if [[ "$#" -lt 2 || "$2" == --* ]]; then
+      echo "Error: $1 requires a non-flag value."
+      exit 1
+    fi
+    case $1 in
+    --project-id)
+      PROJECT_ID="$2"
+      ;;
+    --region)
+      REGION="$2"
+      ;;
+    --cluster)
+      CLUSTER="$2"
+      ;;
+    --bucket-name)
+      BUCKET_NAME="$2"
+      ;;
+    --job-path)
+      JOB_PATH="$2"
+      ;;
+    --model-path)
+      MODEL_PATH="$2"
+      ;;
+    esac
     shift
     ;;
   *)
@@ -64,8 +71,13 @@ if [[ -z "$PROJECT_ID" || -z "$REGION" || -z "$CLUSTER" || -z "$BUCKET_NAME" ]];
 fi
 
 # Set defaults if not provided
-JOB_PATH=${JOB_PATH:-"gs://${BUCKET_NAME}/predict_job.py"}
+JOB_PATH=${JOB_PATH:-"gs://${BUCKET_NAME}/batches/predict_job.py"}
 MODEL_PATH=${MODEL_PATH:-"gs://${BUCKET_NAME}/models/product_affinity_model"}
+
+if [[ "$JOB_PATH" != gs://* || "$MODEL_PATH" != gs://* ]]; then
+  echo "Error: --job-path and --model-path must be valid gs:// URIs."
+  exit 1
+fi
 
 echo "--- Configuration ---"
 echo "Project: $PROJECT_ID"
@@ -76,8 +88,8 @@ echo "Model Path: $MODEL_PATH"
 echo "Bucket (Staging): $BUCKET_NAME"
 echo "---------------------"
 
-# 1. Verify job file exists on GCS
-echo "Verifying job file on GCS..."
+# 1. Verify job file exists on Cloud Storage
+echo "Verifying job file on Cloud Storage..."
 if ! gcloud storage ls "$JOB_PATH" >/dev/null 2>&1; then
   echo "Error: Job script not found at $JOB_PATH"
   exit 1
@@ -85,7 +97,9 @@ fi
 
 # 2. Check cluster status
 echo "Checking cluster status..."
-STATUS=$(gcloud dataproc clusters describe "$CLUSTER" --region "$REGION" --project "$PROJECT_ID" --format="value(status.state)" 2>/dev/null)
+# Allow non-zero exit when the cluster does not exist so the check below can
+# print a clear error message instead of aborting under errexit.
+STATUS=$(gcloud dataproc clusters describe "$CLUSTER" --region "$REGION" --project "$PROJECT_ID" --format="value(status.state)" 2>/dev/null || true)
 
 if [[ -z "$STATUS" ]]; then
   echo "Error: Cluster $CLUSTER not found in region $REGION."
@@ -100,15 +114,26 @@ if [[ "$STATUS" == "STOPPED" ]]; then
 
   # Wait for cluster to be RUNNING
   echo "Waiting for cluster to become online..."
-  while true; do
-    STATUS=$(gcloud dataproc clusters describe "$CLUSTER" --region "$REGION" --project "$PROJECT_ID" --format="value(status.state)")
+  MAX_ATTEMPTS=60
+  ATTEMPT=0
+  while [[ "$ATTEMPT" -lt "$MAX_ATTEMPTS" ]]; do
+    # Tolerate transient API errors while polling cluster startup.
+    STATUS=$(gcloud dataproc clusters describe "$CLUSTER" --region "$REGION" --project "$PROJECT_ID" --format="value(status.state)" 2>/dev/null || echo "UNKNOWN")
     if [[ "$STATUS" == "RUNNING" ]]; then
       echo "Cluster is now RUNNING."
       break
+    elif [[ "$STATUS" == "ERROR" || "$STATUS" == "DELETING" ]]; then
+      echo "Error: Cluster entered terminal state $STATUS."
+      exit 1
     fi
+    ATTEMPT=$((ATTEMPT + 1))
     echo "Still $STATUS... waiting 10s"
     sleep 10
   done
+  if [[ "$STATUS" != "RUNNING" ]]; then
+    echo "Error: Timed out waiting for cluster $CLUSTER to become RUNNING (last state: $STATUS)."
+    exit 1
+  fi
 elif [[ "$STATUS" != "RUNNING" ]]; then
   echo "Error: Cluster is in $STATUS state. It must be RUNNING or STOPPED."
   exit 1
