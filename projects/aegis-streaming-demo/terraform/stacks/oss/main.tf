@@ -39,7 +39,7 @@ module "base_platform" {
 module "stack_oss" {
   source = "../../modules/stack_oss"
 
-  project_id            = var.project_id
+  project_id            = module.base_platform.enabled_project_id
   region                = var.region
   environment           = var.environment
   subnet_id             = module.base_platform.subnet_id

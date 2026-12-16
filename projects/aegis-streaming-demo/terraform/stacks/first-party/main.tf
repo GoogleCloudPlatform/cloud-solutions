@@ -19,7 +19,7 @@
 module "stack_first_party" {
   source = "../../modules/stack_first_party"
 
-  project_id  = var.project_id
+  project_id  = module.base_platform.enabled_project_id
   region      = var.region
   environment = var.environment
 }

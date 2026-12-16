@@ -71,3 +71,9 @@ output "hud_frontend_url" {
   description = "URL of the deployed HUD Frontend Web Application on Cloud Run."
   value       = google_cloud_run_v2_service.hud_frontend.uri
 }
+
+output "enabled_project_id" {
+  description = "Google Cloud project ID exported after Terraform enables all base Google Cloud APIs."
+  value       = var.project_id
+  depends_on  = [google_project_service.enabled_apis]
+}

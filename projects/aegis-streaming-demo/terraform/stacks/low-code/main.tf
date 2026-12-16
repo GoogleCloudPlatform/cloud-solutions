@@ -34,7 +34,7 @@ module "base_platform" {
 module "stack_low_code" {
   source = "../../modules/stack_low_code"
 
-  project_id          = var.project_id
+  project_id          = module.base_platform.enabled_project_id
   environment         = var.environment
   bigquery_dataset_id = module.base_platform.bigquery_dataset_id
   telemetry_table_id  = module.base_platform.telemetry_table_id

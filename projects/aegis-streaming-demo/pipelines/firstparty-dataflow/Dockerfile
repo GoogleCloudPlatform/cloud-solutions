@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-FROM gcr.io/dataflow-templates-base/python311-template-launcher-base:20260901-rc00
+FROM gcr.io/dataflow-templates-base/python311-template-launcher-base:20261216-rc00
 
 ARG WORKDIR=/template
 WORKDIR ${WORKDIR}

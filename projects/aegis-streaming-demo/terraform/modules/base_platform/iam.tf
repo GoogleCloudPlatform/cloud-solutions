@@ -112,3 +112,16 @@ resource "google_project_iam_member" "cloudbuild_builder_roles" {
   role     = each.value.role
   member   = each.value.member
 }
+
+# =============================================================================
+# GEAP Vertex AI Reasoning Engine Service Agent BigQuery Permissions
+# =============================================================================
+
+resource "google_bigquery_dataset_iam_member" "reasoning_engine_analytics_editor" {
+  dataset_id = google_bigquery_dataset.analytics.dataset_id
+  project    = var.project_id
+  role       = "roles/bigquery.dataEditor"
+  member     = "serviceAccount:service-${data.google_project.current.number}@gcp-sa-aiplatform-re.iam.gserviceaccount.com"
+
+  depends_on = [null_resource.deploy_geap_agent]
+}
