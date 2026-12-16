@@ -15,58 +15,70 @@
 
 # Script to run migrated Spark job on Managed Spark Serverless
 
-set -e
+set -euo pipefail
 
 # Default values from Terraform
 if [ -d "terraform/target-environment" ]; then
-  CUR_DIR=$(pwd)
-  cd terraform/target-environment || exit
-  TF_TARGET_PROJECT=$(terraform output -raw project_id 2>/dev/null)
-  TF_SILVER_BUCKET=$(terraform output -raw silver_bucket 2>/dev/null)
-  TF_METASTORE_ID=$(terraform output -raw metastore_id 2>/dev/null)
-  TF_DATAPROC_SA=$(terraform output -raw dataproc_service_account 2>/dev/null)
-  TF_SUBNET=$(terraform output -raw subnet_name 2>/dev/null)
-  TF_REGION=$(terraform output -raw region 2>/dev/null)
-  cd "$CUR_DIR" || exit
+  # Ignore missing Terraform state or outputs so callers can override values via CLI flags.
+  TF_TARGET_PROJECT=$(terraform -chdir="terraform/target-environment" output -raw project_id 2>/dev/null || true)
+  TF_SILVER_BUCKET=$(terraform -chdir="terraform/target-environment" output -raw silver_bucket 2>/dev/null || true)
+  TF_METASTORE_ID=$(terraform -chdir="terraform/target-environment" output -raw metastore_id 2>/dev/null || true)
+  TF_DATAPROC_SA=$(terraform -chdir="terraform/target-environment" output -raw dataproc_service_account 2>/dev/null || true)
+  TF_SUBNET=$(terraform -chdir="terraform/target-environment" output -raw subnet_name 2>/dev/null || true)
+  TF_REGION=$(terraform -chdir="terraform/target-environment" output -raw region 2>/dev/null || true)
 fi
 
 # Variables with precedence: Flag -> TF Output -> Default
-TARGET_PROJECT="${TF_TARGET_PROJECT}"
-SILVER_BUCKET="${TF_SILVER_BUCKET}"
-METASTORE_ID="${TF_METASTORE_ID}"
-DATAPROC_SA="${TF_DATAPROC_SA}"
-SUBNET="${TF_SUBNET}"
-REGION="${TF_REGION}"
+TARGET_PROJECT="${TF_TARGET_PROJECT:-}"
+SILVER_BUCKET="${TF_SILVER_BUCKET:-}"
+METASTORE_ID="${TF_METASTORE_ID:-}"
+DATAPROC_SA="${TF_DATAPROC_SA:-}"
+SUBNET="${TF_SUBNET:-}"
+REGION="${TF_REGION:-}"
 SCRIPTS_DIR="scripts"
+
+require_arg() {
+  if [ "$#" -lt 2 ] || [ -z "$2" ]; then
+    echo "Error: Missing value for $1" >&2
+    exit 1
+  fi
+}
 
 # Parse flags
 while [[ $# -gt 0 ]]; do
   case $1 in
   --target-project)
+    require_arg "$1" "${2:-}"
     TARGET_PROJECT="$2"
     shift 2
     ;;
   --silver-bucket)
+    require_arg "$1" "${2:-}"
     SILVER_BUCKET="$2"
     shift 2
     ;;
   --metastore-id)
+    require_arg "$1" "${2:-}"
     METASTORE_ID="$2"
     shift 2
     ;;
   --scripts-dir)
+    require_arg "$1" "${2:-}"
     SCRIPTS_DIR="$2"
     shift 2
     ;;
   --service-account)
+    require_arg "$1" "${2:-}"
     DATAPROC_SA="$2"
     shift 2
     ;;
   --subnet)
+    require_arg "$1" "${2:-}"
     SUBNET="$2"
     shift 2
     ;;
   --region)
+    require_arg "$1" "${2:-}"
     REGION="$2"
     shift 2
     ;;
@@ -78,8 +90,14 @@ while [[ $# -gt 0 ]]; do
 done
 
 # Ensure we have required values (either from TF or flags)
-if [ -z "$TARGET_PROJECT" ] || [ -z "$SILVER_BUCKET" ] || [ -z "$METASTORE_ID" ] || [ -z "$SUBNET" ] || [ -z "$REGION" ]; then
-  echo "Usage: $0 [--target-project <id>] [--silver-bucket <name>] [--metastore-id <id>] [--scripts-dir <path>] [--subnet <name>] [--region <region>]"
+if [ -z "$TARGET_PROJECT" ] || [ -z "$SILVER_BUCKET" ] || [ -z "$METASTORE_ID" ] || [ -z "$DATAPROC_SA" ] || [ -z "$SUBNET" ] || [ -z "$REGION" ]; then
+  echo "Usage: $0 [--target-project <id>] [--silver-bucket <name>] [--metastore-id <id>] [--scripts-dir <path>] [--service-account <email>] [--subnet <name>] [--region <region>]"
+  exit 1
+fi
+
+# Validate values interpolated into comma-delimited Spark --properties
+if [[ ! "$TARGET_PROJECT" =~ ^[a-z0-9][a-z0-9._-]+$ ]] || [[ ! "$SILVER_BUCKET" =~ ^[a-z0-9][a-z0-9._-]+$ ]]; then
+  echo "Error: Invalid characters in target project or silver bucket name." >&2
   exit 1
 fi
 
@@ -102,8 +120,6 @@ spark.sql.catalog.lakehouse.io-impl=org.apache.iceberg.hadoop.HadoopFileIO,\
 spark.sql.catalog.lakehouse.header.x-goog-user-project=$TARGET_PROJECT,\
 spark.sql.catalog.lakehouse.rest.auth.type=org.apache.iceberg.gcp.auth.GoogleAuthManager,\
 spark.sql.extensions=org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions,\
-spark.sql.catalog.lakehouse.rest-metrics-reporting-enabled=false,\
-spark.sql.catalog.lakehouse.header.X-Iceberg-Access-Delegation=vended-credentials,\
-spark.jars.packages=org.apache.iceberg:iceberg-spark-runtime-3.5_2.12:1.5.0"
+spark.sql.catalog.lakehouse.rest-metrics-reporting-enabled=false"
 
 echo "Job submitted."
