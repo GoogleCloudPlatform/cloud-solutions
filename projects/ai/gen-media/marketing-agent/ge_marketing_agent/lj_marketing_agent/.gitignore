@@ -1,0 +1,4 @@
+# Local ADK session state, virtual environment, and secrets
+.adk/
+.venv/
+.env

@@ -16,16 +16,20 @@
 
 import asyncio
 import base64
+import collections
+import contextvars
+import dataclasses
 import json
 import os
 import random
 import time
+import uuid
 
 from google import genai
 from google.genai import types
 
 from ..adk_common.dtos.generated_media import GeneratedMedia
-from ..adk_common.utils import utils_agents, utils_gcs
+from ..adk_common.utils import url_safety, utils_agents, utils_gcs
 from ..adk_common.utils.constants import (
     get_optional_env_var,
     get_required_env_var,
@@ -65,25 +69,86 @@ GOOGLE_CLOUD_BUCKET_ARTIFACTS = get_required_env_var(
     "GOOGLE_CLOUD_BUCKET_ARTIFACTS"
 )
 GEMINI_IMAGE_MODEL = get_required_env_var("IMAGE_GENERATION_MODEL")
-GEMINI_TTS_MODEL = get_required_env_var("AUDIO_TTS_GENERATION_MODEL")
-GEMINI_TTS_VOICE = get_required_env_var("AUDIO_TTS_VOICE_NAME")
-VEO_MODEL = get_required_env_var("VIDEO_GENERATION_MODEL")
-VEO_CLIP_DURATION = int(get_optional_env_var("VIDEO_DEFAULT_DURATION", "4"))
 LLM_GEMINI_MODEL_MARKETING_ANALYST = get_required_env_var(
     "LLM_GEMINI_MODEL_MARKETING_ANALYST"
 )
 AGENT_VERSION = get_required_env_var("AGENT_VERSION")
-DEMO_COMPANY_NAME = get_optional_env_var("DEMO_COMPANY_NAME", "LayoGenMedia")
+DEMO_COMPANY_NAME = get_optional_env_var("DEMO_COMPANY_NAME", "Cymbal")
 MARKETING_ANALYST_DATASTORE_CLOUD_BUCKET = get_required_env_var(
     "MARKETING_ANALYST_DATASTORE_CLOUD_BUCKET"
 )
 CAMPAIGNS_CONFIG_URL = get_required_env_var("CAMPAIGNS_CONFIG_URL")
-OUTPUT_FOLDER = "generated"
+# ============================================================
+# Session-scoped scratch state
+# ============================================================
+# Values that used to live in module-level globals (output folder, cached
+# campaigns, cached image bytes) are kept per ADK session so concurrent
+# sessions never read or overwrite each other's data. Large values such as
+# image bytes stay in memory instead of session state, keyed by a per-session
+# ID that is stored in session state.
+
+_SESSION_KEY_STATE = "session_scratch_key"
+_MAX_SESSION_SCRATCH = 200
+_CURRENT_SESSION_KEY: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "current_session_key", default="default"
+)
+
+
+@dataclasses.dataclass
+class _SessionScratch:
+    """Per-session values shared by the agent's tools."""
+
+    output_folder: str = "generated"
+    campaigns: list[Campaign] | None = None
+    ideas: str | None = None
+    product_bytes: bytes | None = None
+    logo_bytes: bytes | None = None
+    state_cache: dict | None = None
+
+
+_SESSION_SCRATCH: "collections.OrderedDict[str, _SessionScratch]" = (
+    collections.OrderedDict()
+)
+
+
+def _session() -> _SessionScratch:
+    """Returns the scratch state for the session that is currently running."""
+    key = _CURRENT_SESSION_KEY.get()
+    scratch = _SESSION_SCRATCH.get(key)
+    if scratch is None:
+        scratch = _SessionScratch()
+        _SESSION_SCRATCH[key] = scratch
+        while len(_SESSION_SCRATCH) > _MAX_SESSION_SCRATCH:
+            _SESSION_SCRATCH.popitem(last=False)
+    else:
+        _SESSION_SCRATCH.move_to_end(key)
+    return scratch
+
+
+def _bind_session_key(state) -> None:
+    """Points `_session()` at the scratch state of the current ADK session."""
+    key = state.get(_SESSION_KEY_STATE)
+    if not key:
+        key = uuid.uuid4().hex
+        state[_SESSION_KEY_STATE] = key
+    _CURRENT_SESSION_KEY.set(key)
+
+
+def _before_agent_bind_session(callback_context):
+    """ADK before-agent callback that binds the session scratch state."""
+    _bind_session_key(callback_context.state)
+    return None
+
+
+def _before_tool_bind_session(tool, args, tool_context):
+    """ADK before-tool callback that binds the session scratch state."""
+    del tool, args
+    _bind_session_key(tool_context.state)
+    return None
 
 
 def _set_output_folder(tool_context):
-    """Sets global OUTPUT_FOLDER to {product_name}_{persona}/."""
-    global OUTPUT_FOLDER
+    """Sets the session output folder to {product_name}_{persona}/."""
     product_name = tool_context.state.get("PRODUCT_NAME", "")
     persona_desc = tool_context.state.get("CUSTOMER_PERSONA", "")
     if product_name:
@@ -106,17 +171,17 @@ def _set_output_folder(tool_context):
                     matched = folder_name
                     break
             if matched:
-                OUTPUT_FOLDER = f"{safe_name}_{matched}"
+                _session().output_folder = f"{safe_name}_{matched}"
             else:
                 safe_persona = (
                     persona_desc.split(".")[0]
                     .replace(" ", "_")
                     .replace(",", "")[:30]
                 )
-                OUTPUT_FOLDER = f"{safe_name}_{safe_persona}"
+                _session().output_folder = f"{safe_name}_{safe_persona}"
         else:
-            OUTPUT_FOLDER = safe_name
-    log_message(f"Output folder: {OUTPUT_FOLDER}", Severity.INFO)
+            _session().output_folder = safe_name
+    log_message(f"Output folder: {_session().output_folder}", Severity.INFO)
 
 
 SELECTED_CAMPAIGN_FILE_NAME = (
@@ -187,12 +252,28 @@ CUSTOMER_PERSONAS = {
     },
 }
 
+
+def _fit_to_limit(text: str, limit: int) -> str:
+    """Shortens ad text to `limit` characters without cutting a word in half.
+
+    Google Ads limits headlines to 30 characters and descriptions to 90. The
+    text is cut at the last whole word that fits; only a single word longer
+    than the limit is ever truncated.
+    """
+    text = " ".join(str(text).split())
+    if len(text) <= limit:
+        return text
+    trimmed = text[: limit + 1]
+    last_space = trimmed.rfind(" ")
+    if last_space > 0:
+        return trimmed[:last_space].rstrip(".,!?;:-– ")
+    return text[:limit]
+
+
 # Global cache
-_CACHED_CAMPAIGNS_LIST: list[Campaign] | None = None
-_CACHED_IDEAS_STRING: str | None = None
 
 # ============================================================
-# Initialize sub-agents and tools (from Andrew)
+# Initialize sub-agents and tools
 # ============================================================
 inventory_tool = InventoryTool()
 sales_tool = SalesTool()
@@ -200,7 +281,7 @@ trend_spotter_agent = TrendSpotter()
 
 
 # ============================================================
-# Retail Pipeline Tools (from Andrew)
+# Retail Pipeline Tools
 # ============================================================
 
 
@@ -279,7 +360,7 @@ def _extract_structured_data(html: str) -> dict:
 
 def _extract_embedded_app_state(html: str) -> dict | None:
     """Extract window.APP_STATE, __NEXT_DATA__, or similar embedded JSON state from HTML.
-    Most modern e-commerce sites (Verizon, Best Buy, etc.) embed full product data in JS variables.
+    Many modern e-commerce sites embed full product data in JS variables.
     """
     import re as _re
 
@@ -417,8 +498,8 @@ def _flatten_app_state_product(app_state: dict) -> dict:
 
 
 async def extract_product_from_url(tool_context: ToolContext, url: str) -> dict:
-    """Extracts product details from a product page URL. Works with any e-commerce product page
-    (Verizon, Amazon, Best Buy, etc.). Fetches the page, extracts JSON-LD structured data,
+    """Extracts product details from a product page URL. Works with any e-commerce product page.
+    Fetches the page, extracts JSON-LD structured data,
     Open Graph meta tags, hidden content sections, and dynamic API data. Uses AI to build
     a comprehensive product profile from all sources.
 
@@ -426,10 +507,8 @@ async def extract_product_from_url(tool_context: ToolContext, url: str) -> dict:
     Overview, Specs, Features, and FAQ content even when loaded dynamically.
 
     Args:
-        url: The full product page URL (e.g. https://www.verizon.com/products/...).
+        url: The full product page URL (e.g. https://www.example.com/products/...).
     """
-    import httpx
-
     log_message(f"Extracting product from URL: {url}", Severity.INFO)
 
     headers = {
@@ -440,12 +519,11 @@ async def extract_product_from_url(tool_context: ToolContext, url: str) -> dict:
     }
 
     try:
-        async with httpx.AsyncClient(
-            follow_redirects=True, timeout=30.0, headers=headers
-        ) as client:
-            resp = await client.get(url)
-            resp.raise_for_status()
-            html_content = resp.text
+        resp = await url_safety.fetch_public_url_async(
+            url, timeout=30.0, headers=headers
+        )
+        resp.raise_for_status()
+        html_content = resp.text
     except Exception as e:
         log_message(f"Failed to fetch URL: {e}", Severity.ERROR)
         return {"status": "error", "details": f"Could not fetch the URL: {e}"}
@@ -529,7 +607,7 @@ async def extract_product_from_url(tool_context: ToolContext, url: str) -> dict:
         "4. Raw HTML (fallback for anything not in structured sources)\n\n"
         "Return ONLY valid JSON with these exact keys (use empty string if not found):\n"
         "{\n"
-        '  "brand": "the brand/company name (e.g. Verizon, Samsung, Apple)",\n'
+        '  "brand": "the brand/company name (e.g. Cymbal)",\n'
         '  "product_name": "full product name as shown on the page",\n'
         '  "price": "price as shown (e.g. $99.99, $149.99/mo) — include any price variants",\n'
         '  "description": "comprehensive product description — combine the marketing overview AND technical summary into 4-6 rich sentences",\n'
@@ -579,7 +657,6 @@ async def extract_product_from_url(tool_context: ToolContext, url: str) -> dict:
             model=LLM_GEMINI_MODEL_MARKETING_ANALYST,
             contents=extraction_prompt,
             config=types.GenerateContentConfig(
-                temperature=0.1,
                 response_mime_type="application/json",
             ),
         )
@@ -711,12 +788,6 @@ async def extract_product_from_url(tool_context: ToolContext, url: str) -> dict:
 
     import re as _html_re
 
-    guest_ids = _html_re.findall(r'"(GUEST_[a-f0-9\-]+)"', html_content)
-    guest_ids = list(dict.fromkeys(guest_ids))
-    for gid in guest_ids:
-        gu = f"https://target.scene7.com/is/image/Target/{gid}"
-        additional_images.append(gu)
-
     def _base_url(u):
         return u.split("?")[0].split("#")[0]
 
@@ -743,11 +814,6 @@ async def extract_product_from_url(tool_context: ToolContext, url: str) -> dict:
     product_videos_from_html += _html_re.findall(
         r'(https://[^\s"\'<>]+\.mp4)', html_content
     )
-    scene7_videos = _html_re.findall(
-        r"(https://target\.scene7\.com/is/content/Target/GUEST_[a-f0-9\-]+)",
-        html_content,
-    )
-    product_videos_from_html += list(dict.fromkeys(scene7_videos))
     product_videos_from_html = list(dict.fromkeys(product_videos_from_html))[:3]
     log_message(
         f"Product videos from HTML: {len(product_videos_from_html)}",
@@ -805,14 +871,13 @@ async def extract_product_from_url(tool_context: ToolContext, url: str) -> dict:
                     image_url
                 )
             else:
-                async with httpx.AsyncClient(
-                    follow_redirects=True, timeout=20.0
-                ) as img_client:
-                    img_resp = await img_client.get(
-                        image_url, headers={"User-Agent": headers["User-Agent"]}
-                    )
-                    if img_resp.status_code == 200:
-                        img_bytes = img_resp.content
+                img_resp = await url_safety.fetch_public_url_async(
+                    image_url,
+                    timeout=20.0,
+                    headers={"User-Agent": headers["User-Agent"]},
+                )
+                if img_resp.status_code == 200:
+                    img_bytes = img_resp.content
             if img_bytes:
                 try:
                     import io
@@ -870,25 +935,26 @@ async def extract_product_from_url(tool_context: ToolContext, url: str) -> dict:
 
         async def _download_gallery_img(img_u, idx):
             try:
-                async with httpx.AsyncClient(
-                    follow_redirects=True, timeout=10.0
-                ) as gc:
-                    gr = await gc.get(
-                        img_u, headers={"User-Agent": headers["User-Agent"]}
-                    )
-                    if gr.status_code == 200 and len(gr.content) > 5000:
-                        safe_name = product_name.replace(" ", "_")[:30]
-                        gcs_blob = f"{safe_name}/gallery_{idx}.png"
-                        try:
-                            await asyncio.to_thread(
-                                utils_gcs.upload_to_gcs,
-                                GOOGLE_CLOUD_BUCKET_ARTIFACTS,
-                                gr.content,
-                                gcs_blob,
-                            )
-                            return f"gs://{GOOGLE_CLOUD_BUCKET_ARTIFACTS}/{gcs_blob}"
-                        except Exception:
-                            pass
+                gr = await url_safety.fetch_public_url_async(
+                    img_u,
+                    timeout=10.0,
+                    headers={"User-Agent": headers["User-Agent"]},
+                )
+                if gr.status_code == 200 and len(gr.content) > 5000:
+                    safe_name = product_name.replace(" ", "_")[:30]
+                    gcs_blob = f"{safe_name}/gallery_{idx}.png"
+                    try:
+                        await asyncio.to_thread(
+                            utils_gcs.upload_to_gcs,
+                            GOOGLE_CLOUD_BUCKET_ARTIFACTS,
+                            gr.content,
+                            gcs_blob,
+                        )
+                        return (
+                            f"gs://{GOOGLE_CLOUD_BUCKET_ARTIFACTS}/{gcs_blob}"
+                        )
+                    except Exception:
+                        pass
             except Exception:
                 pass
             return None
@@ -1129,7 +1195,7 @@ async def setup_campaign_from_sku(
 
 
 # ============================================================
-# On-Demand Image Generation (ported from fast_video_marketing_demo)
+# On-Demand Image Generation
 # ============================================================
 
 _VARIATION_STYLES = [
@@ -1157,7 +1223,8 @@ async def _retry_generate_content(
             kwargs = {"model": model, "contents": contents}
             if config is not None:
                 kwargs["config"] = config
-            response = client.models.generate_content(**kwargs)
+            # Use the async client so retries never block the event loop.
+            response = await client.aio.models.generate_content(**kwargs)
             return response
         except Exception as e:
             is_429 = "429" in str(e) or "RESOURCE_EXHAUSTED" in str(e)
@@ -1183,9 +1250,9 @@ async def _retry_generate_content(
 
 
 def _find_asset_rationale(asset_url: str) -> str | None:
-    if not _CACHED_CAMPAIGNS_LIST:
+    if not _session().campaigns:
         return None
-    for campaign in _CACHED_CAMPAIGNS_LIST:
+    for campaign in _session().campaigns:
         for sheet in campaign.asset_sheets:
             if sheet.uri == asset_url:
                 return sheet.rationale
@@ -1452,13 +1519,8 @@ async def _generate_image_on_demand(
     return await _generate_gemini_image(prompt, refs, label=label)
 
 
-_cached_product_bytes: bytes | None = None
-_cached_logo_bytes: bytes | None = None
-
-
 async def _render_asset(asset_url: str, tool_context: ToolContext):
     """Generates an image on-demand, uploads to GCS, saves as artifact, returns public URL."""
-    global _cached_product_bytes, _cached_logo_bytes
     try:
         base_filename = os.path.basename(asset_url.split("?")[0])
         name, ext = os.path.splitext(base_filename)
@@ -1476,9 +1538,9 @@ async def _render_asset(asset_url: str, tool_context: ToolContext):
             return {"status": "error", "details": "No product image URI"}
 
         # Cache product + logo bytes — download once, reuse across parallel calls
-        if _cached_product_bytes is None:
+        if _session().product_bytes is None:
             try:
-                _cached_product_bytes, _ = (
+                _session().product_bytes, _ = (
                     utils_agents.download_bytes_from_reference(
                         product_image_uri
                     )
@@ -1489,11 +1551,11 @@ async def _render_asset(asset_url: str, tool_context: ToolContext):
                     "details": "Failed to download product image",
                 }
 
-        if _cached_logo_bytes is None:
+        if _session().logo_bytes is None:
             logo_uri = tool_context.state.get(LOGO_IMAGE_URI_STATE_KEY)
             if logo_uri:
                 try:
-                    _cached_logo_bytes, _ = (
+                    _session().logo_bytes, _ = (
                         utils_agents.download_bytes_from_reference(logo_uri)
                     )
                 except Exception:
@@ -1519,10 +1581,10 @@ async def _render_asset(asset_url: str, tool_context: ToolContext):
         asset_bytes = await _generate_image_on_demand(
             asset_url=asset_url,
             rationale=rationale,
-            product_image_bytes=_cached_product_bytes,
+            product_image_bytes=_session().product_bytes,
             company_name=company_name,
             product_name=product_name,
-            logo_image_bytes=_cached_logo_bytes,
+            logo_image_bytes=_session().logo_bytes,
             variation_index=var_idx,
             reference_guidelines=ref_guidelines,
             customer_persona=persona,
@@ -1534,16 +1596,16 @@ async def _render_asset(asset_url: str, tool_context: ToolContext):
                 "details": f"Failed to generate image for {asset_url}",
             }
 
-        if _cached_logo_bytes:
+        if _session().logo_bytes:
             try:
                 import io as _pio
 
                 from PIL import Image as _PILImg
 
                 bg = _PILImg.open(_pio.BytesIO(asset_bytes)).convert("RGBA")
-                logo = _PILImg.open(_pio.BytesIO(_cached_logo_bytes)).convert(
-                    "RGBA"
-                )
+                logo = _PILImg.open(
+                    _pio.BytesIO(_session().logo_bytes)
+                ).convert("RGBA")
                 logo_size = int(bg.width * 0.12)
                 logo.thumbnail((logo_size, logo_size), _PILImg.LANCZOS)
                 x = bg.width - logo.width - 30
@@ -1565,86 +1627,15 @@ async def _render_asset(asset_url: str, tool_context: ToolContext):
             context=tool_context,
             save_in_gcs=True,
             save_in_artifacts=True,
-            gcs_folder=OUTPUT_FOLDER,
+            gcs_folder=_session().output_folder,
         )
 
-        public_url = f"https://storage.googleapis.com/{GOOGLE_CLOUD_BUCKET_ARTIFACTS}/{OUTPUT_FOLDER}/{base_filename}"
+        public_url = f"https://storage.googleapis.com/{GOOGLE_CLOUD_BUCKET_ARTIFACTS}/{_session().output_folder}/{base_filename}"
         return {"status": "success", "gcs_url": public_url}
 
     except Exception as e:
         log_message(f"Failed to render asset: {e}", Severity.ERROR)
         return {"status": "error", "details": str(e)}
-
-
-async def _pre_generate_images(
-    asset_uris: list[str], tool_context: ToolContext
-):
-    """Pre-generates multiple images in parallel using Gemini."""
-    uris_needing_generation = []
-    for uri in asset_uris:
-        rationale = _find_asset_rationale(uri)
-        if rationale:
-            base = os.path.basename(uri.split("?")[0])
-            try:
-                prefixed_uri = f"gs://{GOOGLE_CLOUD_BUCKET_ARTIFACTS}/{OUTPUT_FOLDER}/{base}"
-                utils_agents.download_bytes_from_reference(prefixed_uri)
-            except Exception:
-                uris_needing_generation.append((uri, rationale))
-
-    if not uris_needing_generation:
-        return
-
-    product_image_uri = tool_context.state.get(PRODUCT_IMAGE_URI_STATE_KEY)
-    if not product_image_uri:
-        return
-    try:
-        product_bytes, _ = utils_agents.download_bytes_from_reference(
-            product_image_uri
-        )
-    except Exception:
-        return
-
-    logo_bytes = None
-    logo_uri = tool_context.state.get(LOGO_IMAGE_URI_STATE_KEY)
-    if logo_uri:
-        try:
-            logo_bytes, _ = utils_agents.download_bytes_from_reference(logo_uri)
-        except Exception:
-            pass
-
-    company_name = tool_context.state.get(PRODUCT_COMPANY_NAME_STATE_KEY, "")
-    product_name = tool_context.state.get("PRODUCT_NAME", "product")
-    ref_guidelines = tool_context.state.get(REFERENCE_GUIDELINES_STATE_KEY, "")
-    fidelity_prompt = tool_context.state.get("PRODUCT_FIDELITY_PROMPT", "")
-    if fidelity_prompt:
-        ref_guidelines = (
-            f"{ref_guidelines}\n\nPRODUCT FIDELITY GUIDE:\n{fidelity_prompt}"
-            if ref_guidelines
-            else f"PRODUCT FIDELITY GUIDE:\n{fidelity_prompt}"
-        )
-    persona = tool_context.state.get(CUSTOMER_PERSONA_STATE_KEY, "")
-
-    async def _gen_one(uri, rationale, var_idx):
-        img_bytes = await _generate_image_on_demand(
-            asset_url=uri,
-            rationale=rationale,
-            product_image_bytes=product_bytes,
-            company_name=company_name,
-            product_name=product_name,
-            logo_image_bytes=logo_bytes,
-            variation_index=var_idx,
-            reference_guidelines=ref_guidelines,
-            customer_persona=persona,
-        )
-        return uri, img_bytes
-
-    results = await asyncio.gather(
-        *[
-            _gen_one(uri, rat, i)
-            for i, (uri, rat) in enumerate(uris_needing_generation)
-        ],
-        return_exceptions=True,
-    )
 
     # Images are uploaded by _render_asset via save_to_artifact_and_render_asset — no pre-upload needed
 
@@ -1784,17 +1775,17 @@ async def generate_product_fidelity_prompt(tool_context: ToolContext) -> dict:
         "(rain outside = product shows weather data, evening = warm lighting, morning = fresh start). "
         "People can be IN the scene but NOT touching the product. "
         'Each scene should feel like a frame from a premium Apple or Google commercial.",\n'
-        '  "video_ad_guidance": "Write a 3-act DIRECTOR BRIEF for a 24-second video ad (8 seconds per act). '
+        '  "video_ad_guidance": "Write a 3-act DIRECTOR BRIEF for a single-shot 10-second video ad. '
         "IMPORTANT: Do NOT show anyone physically operating/touching the product — this causes visual artifacts. "
         "Instead, let the ENVIRONMENT tell the story while the product sits beautifully in its installed position. "
         "For EACH act specify: "
-        "ACT 1 (0-8s): ESTABLISHING — steadicam walks into the space. Wide shot showing the environment and mood. "
+        "ACT 1 (0-3s): ESTABLISHING — steadicam walks into the space. Wide shot showing the environment and mood. "
         "Use WEATHER and ENVIRONMENT as storytelling (rain on windows, snow outside, golden sunset, morning mist). "
         "Product is visible in its correct position but not the focus yet. "
-        "ACT 2 (8-16s): HERO — Camera gently pushes toward the product. Medium/close-up shot. "
+        "ACT 2 (3-7s): HERO — Camera gently pushes toward the product. Medium/close-up shot. "
         "The product display is clearly visible showing relevant information. "
         "NO ONE touches the product. The environment around it tells the story (warm light, cozy room, kids playing in background). "
-        "ACT 3 (16-24s): PAYOFF — Pull back to lifestyle wide shot. The result is visible "
+        "ACT 3 (7-10s): PAYOFF — Pull back to lifestyle wide shot. The result is visible "
         "(comfortable family, perfect home, peaceful evening). Product in background, part of the beautiful scene. "
         'CRITICAL: Product stays FIXED in place in ALL 3 acts. Nobody touches it. Camera and environment do all the storytelling.",\n'
         '  "keyframe_instruction": "ONE sentence that MUST appear in EVERY keyframe generation prompt. '
@@ -1818,7 +1809,6 @@ async def generate_product_fidelity_prompt(tool_context: ToolContext) -> dict:
             model=LLM_GEMINI_MODEL_MARKETING_ANALYST,
             contents=prompt_for_gemini,
             config=types.GenerateContentConfig(
-                temperature=0.2,
                 response_mime_type="application/json",
             ),
         )
@@ -1877,15 +1867,13 @@ def delete_asset_from_gcs(tool_context: ToolContext, filename: str):
         filename: The filename to delete (e.g. 'img_c1_s1_urban_1.png', 'asset_sheet_c1_1.png', 'video_ad_123_456.mp4').
     """
     _set_output_folder(tool_context)
-    deleted_uri = (
-        f"gs://{GOOGLE_CLOUD_BUCKET_ARTIFACTS}/{OUTPUT_FOLDER}/{filename}"
-    )
+    deleted_uri = f"gs://{GOOGLE_CLOUD_BUCKET_ARTIFACTS}/{_session().output_folder}/{filename}"
     try:
         from google.cloud import storage as gcs_storage
 
         storage_client = gcs_storage.Client(project=GOOGLE_CLOUD_PROJECT)
         bucket = storage_client.bucket(GOOGLE_CLOUD_BUCKET_ARTIFACTS)
-        blob_path = f"{OUTPUT_FOLDER}/{filename}"
+        blob_path = f"{_session().output_folder}/{filename}"
         blob = bucket.blob(blob_path)
         if blob.exists():
             blob.delete()
@@ -1947,34 +1935,29 @@ def delete_asset_from_gcs(tool_context: ToolContext, filename: str):
 
 
 def _prefixed_blob(blob_path: str) -> str:
-    return f"{OUTPUT_FOLDER}/{blob_path}"
-
-
-_session_state_cache: dict | None = None
+    return f"{_session().output_folder}/{blob_path}"
 
 
 def _get_state():
-    global _session_state_cache
-    if _session_state_cache is not None:
-        return _session_state_cache
+    if _session().state_cache is not None:
+        return _session().state_cache
     path = f"gs://{MARKETING_ANALYST_DATASTORE_CLOUD_BUCKET}/{_prefixed_blob(SESSION_STATE_FILE_NAME)}"
     try:
         state = utils_gcs.download_text_from_gcs(path)
-        _session_state_cache = json.loads(state)
-        return _session_state_cache
+        _session().state_cache = json.loads(state)
+        return _session().state_cache
     except Exception:
-        _session_state_cache = {}
-        return _session_state_cache
+        _session().state_cache = {}
+        return _session().state_cache
 
 
 def _flush_state():
     """Persist the cached session state to GCS."""
-    global _session_state_cache
-    if _session_state_cache is None:
+    if _session().state_cache is None:
         return
     utils_gcs.upload_to_gcs(
         bucket_path=MARKETING_ANALYST_DATASTORE_CLOUD_BUCKET,
-        file_bytes=json.dumps(_session_state_cache).encode("utf-8"),
+        file_bytes=json.dumps(_session().state_cache).encode("utf-8"),
         destination_blob_name=_prefixed_blob(SESSION_STATE_FILE_NAME),
     )
 
@@ -1994,14 +1977,16 @@ def check_existing_assets(tool_context: ToolContext):
     Call this after personalization is set to see if assets can be reused.
     """
     _set_output_folder(tool_context)
-    if _folder_has_content(OUTPUT_FOLDER):
+    if _folder_has_content(_session().output_folder):
         from google.cloud import storage as gcs_storage
 
         try:
             storage_client = gcs_storage.Client(project=GOOGLE_CLOUD_PROJECT)
             bucket = storage_client.bucket(GOOGLE_CLOUD_BUCKET_ARTIFACTS)
             blobs = list(
-                bucket.list_blobs(prefix=f"{OUTPUT_FOLDER}/", max_results=50)
+                bucket.list_blobs(
+                    prefix=f"{_session().output_folder}/", max_results=50
+                )
             )
             files = {
                 "images": [],
@@ -2021,16 +2006,16 @@ def check_existing_assets(tool_context: ToolContext):
                     files["text_ads"].append(name)
             return {
                 "status": "exists",
-                "folder": OUTPUT_FOLDER,
+                "folder": _session().output_folder,
                 "asset_sheets": len(files["asset_sheets"]),
                 "image_ads": len(files["images"]),
                 "video_ads": len(files["videos"]),
                 "text_ads": len(files["text_ads"]),
-                "details": f"Found {len(blobs)} files in gs://{GOOGLE_CLOUD_BUCKET_ARTIFACTS}/{OUTPUT_FOLDER}/",
+                "details": f"Found {len(blobs)} files in gs://{GOOGLE_CLOUD_BUCKET_ARTIFACTS}/{_session().output_folder}/",
             }
         except Exception:
             pass
-    return {"status": "empty", "folder": OUTPUT_FOLDER}
+    return {"status": "empty", "folder": _session().output_folder}
 
 
 def _get_nonselected_assets(
@@ -2048,20 +2033,19 @@ def _clear_selected_assets_of_type(state_key: str) -> None:
 
 
 def _get_ideas_and_briefs_string(context: ReadonlyContext) -> tuple[str, bool]:
-    global _CACHED_IDEAS_STRING
-    if _CACHED_IDEAS_STRING:
-        return _CACHED_IDEAS_STRING, True
+    if _session().ideas:
+        return _session().ideas, True
     try:
         ideas_content = utils_gcs.download_text_from_gcs(CAMPAIGNS_CONFIG_URL)
         if ideas_content:
-            _CACHED_IDEAS_STRING = ideas_content
+            _session().ideas = ideas_content
             return ideas_content, False
     except Exception as e:
         log_message(f"Error reading campaigns config: {e}", Severity.ERROR)
 
     xml = context.state.get("_campaigns_xml")
     if xml:
-        _CACHED_IDEAS_STRING = xml
+        _session().ideas = xml
         return xml, True
 
     raise RuntimeError(
@@ -2070,13 +2054,12 @@ def _get_ideas_and_briefs_string(context: ReadonlyContext) -> tuple[str, bool]:
 
 
 def _get_and_cache_campaigns(tool_context) -> list[Campaign]:
-    global _CACHED_CAMPAIGNS_LIST
-    if _CACHED_CAMPAIGNS_LIST:
-        return _CACHED_CAMPAIGNS_LIST
+    if _session().campaigns:
+        return _session().campaigns
     xml_string, _ = _get_ideas_and_briefs_string(tool_context)
     campaigns = parse_campaigns_from_xml(xml_string)
     if campaigns:
-        _CACHED_CAMPAIGNS_LIST = campaigns
+        _session().campaigns = campaigns
     return campaigns
 
 
@@ -2107,12 +2090,11 @@ async def setup_product_campaign(
             will be used throughout the entire campaign creation pipeline to ensure all generated
             content aligns with the brand voice, messaging, visual direction, and constraints.
     """
-    global _CACHED_CAMPAIGNS_LIST, _CACHED_IDEAS_STRING, _cached_product_bytes, _cached_logo_bytes, _session_state_cache
-    _CACHED_CAMPAIGNS_LIST = None
-    _CACHED_IDEAS_STRING = None
-    _cached_product_bytes = None
-    _cached_logo_bytes = None
-    _session_state_cache = None
+    _session().campaigns = None
+    _session().ideas = None
+    _session().product_bytes = None
+    _session().logo_bytes = None
+    _session().state_cache = None
 
     # Guard against hallucinated / placeholder image URIs from the LLM.
     # If the URI looks fake, fall back to what extract_product_from_url stored.
@@ -2191,8 +2173,8 @@ async def setup_product_campaign(
                 "status": "error",
                 "details": "No valid campaigns generated.",
             }
-        _CACHED_CAMPAIGNS_LIST = campaigns
-        _CACHED_IDEAS_STRING = xml_content
+        _session().campaigns = campaigns
+        _session().ideas = xml_content
         tool_context.state["_campaigns_xml"] = xml_content
 
         try:
@@ -2552,11 +2534,11 @@ async def get_video_ads_for_audience(
                         context=tool_context,
                         save_in_gcs=True,
                         save_in_artifacts=True,
-                        gcs_folder=OUTPUT_FOLDER,
+                        gcs_folder=_session().output_folder,
                     )
                 )
 
-                public_url = f"https://storage.googleapis.com/{GOOGLE_CLOUD_BUCKET_ARTIFACTS}/{OUTPUT_FOLDER}/{filename}"
+                public_url = f"https://storage.googleapis.com/{GOOGLE_CLOUD_BUCKET_ARTIFACTS}/{_session().output_folder}/{filename}"
                 d["gcs_url"] = public_url
                 d["status"] = "generated"
                 d["video_length"] = f"{video_length} seconds"
@@ -2578,658 +2560,7 @@ async def get_video_ads_for_audience(
 # Full Video Ad Pipeline
 # ============================================================
 
-STORYLINE_MODEL = "gemini-4-neon"
-LYRIA_MODEL = "lyria-3-pro-preview"
 OMNI_VIDEO_MODEL = "gemini-omni-1.2-flash"
-
-_VEO_SENSITIVE_WORDS = [
-    "surveillance",
-    "spy",
-    "spying",
-    "weapon",
-    "gun",
-    "knife",
-    "blood",
-    "violent",
-    "violence",
-    "attack",
-    "kill",
-    "murder",
-    "death",
-    "dead",
-    "bomb",
-    "explosive",
-    "terror",
-    "child",
-    "children",
-    "minor",
-    "nude",
-    "naked",
-    "drugs",
-    "injection",
-    "syringe",
-    "intruder",
-    "burglar",
-    "break-in",
-    "breaking in",
-    "trespasser",
-    "stalker",
-    "stalking",
-]
-
-
-def _sanitize_veo_prompt(prompt: str) -> str:
-    """Removes words that VEO's content policy may flag."""
-    sanitized = prompt
-    for word in _VEO_SENSITIVE_WORDS:
-        sanitized = (
-            sanitized.replace(word, "")
-            .replace(word.capitalize(), "")
-            .replace(word.upper(), "")
-        )
-    return " ".join(sanitized.split())
-
-
-async def _generate_storyline(
-    company_name: str,
-    product_name: str,
-    rationale: str,
-    reference_guidelines: str = "",
-    customer_persona: str = "",
-) -> dict:
-    """Gemini generates a 3-act storyline with per-act voiceover and motion prompts.
-
-    Each act is 8 seconds. Voiceover is split per act (~20 words each = 8s at 2.5 words/sec).
-    No overlap between acts — each voiceover chunk is self-contained.
-    """
-    ACTS = 3
-    CLIP_SEC = 8
-    words_per_act = (
-        15  # ~2 words/sec x 8s (energetic pace with speaking_rate=0.95)
-    )
-
-    try:
-        client = genai.Client(
-            vertexai=True, project=GOOGLE_CLOUD_PROJECT, location="global"
-        )
-        guidelines_context = ""
-        if reference_guidelines and reference_guidelines.strip():
-            guidelines_context = (
-                f"\n\nReference Guidelines (MUST follow for tone, messaging, visual style):\n"
-                f"{reference_guidelines.strip()}\n"
-            )
-        persona_context = ""
-        if customer_persona and customer_persona.strip():
-            persona_context = (
-                f"\n\nTARGET CUSTOMER PERSONA (MUST tailor the entire ad to this persona):\n"
-                f"{customer_persona.strip()}\n"
-                f"All scenes, voiceover tone, environments, and emotional appeal MUST resonate with this persona.\n"
-            )
-        prompt = (
-            f"You are an AWARD-WINNING commercial film director. Your ads win Cannes Lions and make people stop scrolling.\n\n"
-            f"Create a BOLD, CAPTIVATING 3-act video ad that tells ONE unforgettable story:\n"
-            f"- Act 1 must HOOK the viewer in the first 2 seconds — intrigue, surprise, or beauty that demands attention\n"
-            f"- Act 2 must BUILD with rising energy — unexpected twist, emotional shift, or jaw-dropping visual\n"
-            f"- Act 3 must deliver a PAYOFF that gives goosebumps — iconic product moment, then graceful close\n"
-            f"- The 3 acts must flow like ONE continuous story, not 3 separate scenes\n"
-            f"- Be WILDLY CREATIVE — surprise the viewer, break expectations, tell a story no one has seen before\n"
-            f"- Think Nike 'Dream Crazy', Apple '1984', Old Spice 'The Man Your Man Could Smell Like'\n"
-            f"- NO generic product-on-table shots. Every frame must have PURPOSE, EMOTION, and VISUAL IMPACT\n"
-            f"- STORY IS ABOUT PEOPLE, NOT THE PRODUCT. Show how the product makes people's lives better.\n"
-            f"- People laughing, playing, relaxing, cooking, celebrating — the product is simply THERE in the background.\n"
-            f"- DO NOT show close-ups of the product. DO NOT zoom into the product. Keep it small and natural in scene.\n"
-            f"- Example: kids chasing bubbles in a garden (bubble maker on table), family watching movie (thermostat on wall)\n"
-            f"- The product NEVER activates, moves, transforms, or does anything — it just EXISTS in the scene\n"
-            f"- BELIEVABILITY TEST: Before writing each scene, ask yourself 'Could I film this with a real camera in a real location?'\n"
-            f"  If the answer is NO — rewrite the scene. Every single moment must be something that happens in real life.\n"
-            f"  NO: objects appearing/disappearing, things flying, gravity-defying moments, morphing, glowing effects\n"
-            f"  YES: people walking, pouring drinks, picking up products, looking at screens, cooking, traveling\n\n"
-            f"Product details:\n"
-            f"Brand: {company_name}\nProduct: {product_name}\nAd concept: {rationale}\n"
-            f"{guidelines_context}{persona_context}\n"
-            f"The video is {ACTS * CLIP_SEC} seconds total — 3 acts of {CLIP_SEC} seconds each.\n\n"
-            f"YOU ARE A PREMIUM AD DIRECTOR shooting a real commercial with a real film crew.\n"
-            f"Write each act as a DETAILED SHOT LIST — so specific that a cinematographer could film it WITHOUT asking questions.\n\n"
-            f"For EACH act you MUST specify ALL of these:\n"
-            f"- SHOT TYPE: wide establishing / medium / close-up / over-the-shoulder\n"
-            f"- CAMERA: exact movement (steadicam walk forward 10 feet, dolly push-in 3 feet, static tripod, slow 15-degree orbit left)\n"
-            f"- FRAMING: exactly where the product is in frame (center, right third, background left, visible but not dominant)\n"
-            f"- LIGHTING: specific source and quality (warm tungsten from table lamp camera-left, natural overcast daylight through window, golden hour backlight)\n"
-            f"- ENVIRONMENT: specific details about the room, furniture, weather, time of day, season cues\n"
-            f"- PEOPLE: what specific people are doing, their position, body language, gaze direction (or 'no people in frame')\n"
-            f"- PRODUCT STATE: exactly what the product display shows, what color/mode, how it looks from this angle\n"
-            f"- PRODUCT PLACEMENT: the product's EXACT position (e.g. 'mounted on the white wall between the hallway and living room, 5 feet from the floor')\n"
-            f"- MOOD: one-word mood descriptor (serene, warm, energetic, cozy, dramatic)\n\n"
-            f"STORY FLOW MANDATE:\n"
-            f"The 3 acts MUST tell ONE connected story — each scene flows naturally into the next.\n"
-            f"Think of it as one continuous narrative shot in one location:\n"
-            f"  Act 1 (0-{CLIP_SEC}s): ESTABLISHING — Wide shot. Camera enters the space like a person walking in. "
-            f"We see the environment, the mood, the weather/time of day. Product is visible in its installed position "
-            f"but the camera is NOT focused on it — it's part of the background. KEEP IT SIMPLE.\n"
-            f"  Act 2 ({CLIP_SEC}-{CLIP_SEC*2}s): HERO — Camera moves closer to the product. Medium or close-up. "
-            f"The product display is clearly visible. NOBODY touches it. The environment around it tells the story. "
-            f"KEEP THE PRODUCT EXACTLY AS IT LOOKS IN THE REFERENCE — no added parts, no thick shadow, no base plate.\n"
-            f"  Act 3 ({CLIP_SEC*2}-{CLIP_SEC*3}s): PAYOFF — Camera pulls back to show the lifestyle result. "
-            f"Comfortable scene with people. Product in background in its installed position. KEEP IT SIMPLE AND REAL.\n\n"
-            f"SIMPLICITY MANDATE — CRITICAL:\n"
-            f"- SIMPLE scenes are BETTER than complex ones. A family on a couch > an elaborate party scene.\n"
-            f"- FEWER elements per scene = LESS hallucination. Don't overcrowd the scene with details.\n"
-            f"- The product should be SMALL in frame and NATURAL — not the giant centerpiece.\n"
-            f"- Describe ONLY what a real camera would capture in a real home. No cinematic effects, no CGI.\n"
-            f"- Every word in your scene description will be interpreted literally by the AI — choose words carefully.\n"
-            f"- AVOID words that cause hallucination: 'glowing', 'radiating', 'pulsing', 'transforming', 'revealing', 'emerging'\n"
-            f"- USE words that keep it grounded: 'sitting', 'mounted', 'resting', 'visible', 'showing', 'displaying'\n\n"
-            f"VALIDATION — before outputting, check each act:\n"
-            f"1. Is the product in its CORRECT installed position? (not on a table if wall-mounted)\n"
-            f"2. Does the description avoid words that could make AI hallucinate? (no 'glowing', 'transforming', etc.)\n"
-            f"3. Could a real film crew shoot this EXACTLY as described? If not, simplify.\n"
-            f"4. Is the product described the SAME WAY in all 3 acts? (same size, same position, same look)\n"
-            f"The time progression (morning→afternoon→evening) creates natural scene variety.\n\n"
-            f"WOW MOMENTS (real-world magic, NOT fantasy):\n"
-            f"- Use LIGHTING as the wow: lights turning on to reveal product, sunlight breaking through clouds,\n"
-            f"  spotlight illuminating the product, candles being lit, neon signs flickering on\n"
-            f"- Use ENVIRONMENT: rain starting/stopping, steam rising from a drink, ice forming on glass,\n"
-            f"  fireplace crackling to life, city coming alive at dusk, reflections in polished surfaces\n"
-            f"- Use MOTION: slow-motion pour, product emerging from shadow into light, smooth dolly reveal\n"
-            f"- Think Johnnie Walker 'Keep Walking', Apple 'Shot on iPhone', Mercedes 'The Best or Nothing'\n"
-            f"- These are REAL moments that feel magical — not CGI or fantasy\n\n"
-            f"REALISM MANDATE — ABSOLUTE (ZERO HALLUCINATION):\n"
-            f"- REAL locations, REAL lighting, REAL people — as if filmed with a REAL camera on a REAL set\n"
-            f"- ALL objects must obey PHYSICS: gravity, proper liquid behavior, realistic surfaces\n"
-            f"- NO: floating objects, suspended ingredients, digital art, painting, CGI, cartoon, fantasy glow\n"
-            f"- NO: surreal compositions, dreamlike scenes, AI-generated aesthetic\n"
-            f"- NO: product opening up, revealing internals, disassembling, morphing, or transforming\n"
-            f"- NO: adding parts, features, screens, buttons, or components that are NOT in the reference image\n"
-            f"- The product looks IDENTICAL in every frame — same shape, same size, same details as the reference\n"
-            f"- Products sit on surfaces, liquids flow down, people stand on ground\n"
-            f"- Objects do NOT move by themselves — only a human hand can move an object\n"
-            f"- Objects do NOT teleport, change location, fall over, roll away, or disappear\n"
-            f"- The product does NOT open, close, fold, unfold, transform, or animate on its own\n"
-            f"- The product stays IN PLACE — it does NOT move, spin, rotate, fly, or animate on its own\n"
-            f"- People interact with the product EXACTLY as they would in real life:\n"
-            f"  * A thermostat → person gently touches it or walks past it on the wall, the DISPLAY changes — the product itself DOES NOT MOVE\n"
-            f"  * A phone → person taps the screen, swipes, holds it naturally — does NOT spin it\n"
-            f"  * A speaker → person speaks to it from across the room — does NOT pick it up and rotate it\n"
-            f"  * A camera → it sits on its mount — person walks past it, it does NOT move\n"
-            f"- NEVER show someone spinning, rotating, flipping, or tossing the product — this is NOT a product unboxing video\n"
-            f"- The product's DISPLAY/SCREEN can change content (temperature, color, brightness) but the physical product stays fixed\n"
-            f"- People walk naturally, sit naturally, hold things naturally — no supernatural movements\n"
-            f"- Every scene must look like something that ACTUALLY HAPPENS in real life\n"
-            f"- If you wouldn't see it in a real TV commercial filmed with real cameras, DON'T include it\n\n"
-            f"SPATIAL LOGIC & CORRECT PRODUCT PLACEMENT:\n"
-            f"- People MUST face/look at what they're using — a family watching TV must ALL face the screen\n"
-            f"- Body orientation must match the activity — no one has their back to what they're watching/using\n"
-            f"- Hands must contact the product correctly — holding phone = looking at screen, not away from it\n"
-            f"- Product MUST be in its CORRECT installation/usage context:\n"
-            f"  * Wall-mounted (thermostat, camera, doorbell, TV) → MOUNTED ON A WALL, never on a table. "
-            f"Sits FLUSH against wall — NO thick base plate, NO mounting bracket, NO oversized shadow behind it.\n"
-            f"  * Router/modem → on shelf near TV/desk, devices connected to it\n"
-            f"  * Phone/tablet → in hands, screen facing user, user looking down at it\n"
-            f"  * Headphones → on ears, person immersed in audio\n"
-            f"  * Drink/food → on table or in hand, person engaged with it\n"
-            f"- Product at CORRECT real-world SIZE — proportional to hands, walls, furniture\n"
-            f"- ONLY show angles visible in reference images — do NOT fabricate back/bottom/internals\n"
-            f"- If product has a SCREEN/DISPLAY, show realistic changing content — not frozen\n"
-            f"- COMMON SENSE: 'If I walked into this room, would everyone's position and attention make sense?'\n\n"
-            f"MOTION MANDATE — CRITICAL:\n"
-            f"- EVERY motion_prompt MUST describe CONTINUOUS camera and/or subject movement for the FULL {CLIP_SEC} seconds\n"
-            f"- The camera MUST ALWAYS be moving: dolly, steadicam track, crane, orbit, handheld walk, push-in, pull-out\n"
-            f"- NO static shots. NO still frames. The video must have constant cinematic motion throughout\n"
-            f"- Also describe subject movement: person walking, wind blowing, hands gently interacting with the product\n"
-            f"- NEVER describe the product rotating, spinning, or moving — only the CAMERA moves around the product\n\n"
-            f"PRODUCT FIDELITY — CRITICAL:\n"
-            f"- The product MUST appear EXACTLY as in the reference image — same shape, color, screen content, size\n"
-            f"- Do NOT remove, add, or alter ANY part of the product. Do NOT fabricate back/bottom/internals.\n"
-            f"- Product must be shown in its CORRECT installation context (wall-mounted on wall, handheld in hand, etc.)\n"
-            f"- PRODUCT BEHAVIOR: study ALL reference images AND the product description to understand how it ACTUALLY works.\n"
-            f"- ONLY show features and behaviors that are CONFIRMED in the product description or visible in reference images.\n"
-            f"- Do NOT invent features, interactions, or visual behaviors that aren't documented.\n"
-            f"- If unsure how the product works, just show it in its installed position with the CAMERA moving around it "
-            f"and people in the environment — do NOT show anyone manipulating the product in ways you're not sure about.\n"
-            f"- The story revolves AROUND the product — the product stays in place, the world moves around it.\n\n"
-            f"Output EXACTLY this JSON (no markdown, no code fences):\n"
-            f'{{"acts": ['
-            f'{{"act_number": 1, '
-            f'"scene_description": "SETUP — real location, real lighting. Product introduced in context. Describe specific location and lighting.", '
-            f'"end_scene_description": "Act 1 closing frame — transitions toward Act 2 scene.", '
-            f'"motion_prompt": "CONTINUOUS motion for {CLIP_SEC}s. Camera MUST be moving the entire time. Describe specific camera movement AND subject movement.", '
-            f'"voiceover": "Exactly {words_per_act} words. Bold, energetic, commanding tone."}},'
-            f'{{"act_number": 2, '
-            f'"scene_description": "BUILD — different real location from Act 1, different time of day. Product in action. Describe specific setting.", '
-            f'"end_scene_description": "Act 2 closing frame — leads naturally into Act 3.", '
-            f'"motion_prompt": "CONTINUOUS motion for {CLIP_SEC}s. Different camera technique from Act 1. Camera NEVER stops moving.", '
-            f'"voiceover": "Exactly {words_per_act} words. Builds intensity, powerful delivery."}},'
-            f'{{"act_number": 3, '
-            f'"scene_description": "RESOLVE — different setting, evening/night. The product takes center stage — hero shot, beautifully lit.", '
-            f'"end_scene_description": "Final frame — product ALONE in frame, perfectly composed, brand name visible. Elegant, still, iconic. Like a magazine cover.", '
-            f'"motion_prompt": "CONTINUOUS motion for {CLIP_SEC}s. Slow, elegant push-in toward the product. Camera settles on a CLEAN hero shot. Last 2 seconds: product fills the frame, beautifully lit, no distractions.", '
-            f'"voiceover": "Exactly {words_per_act} words. Final brand statement — then silence for the product to breathe."}}'
-            f"],\n"
-            f'"storyline": "Combined voiceover script for all 3 acts (~{words_per_act * ACTS} words total)",\n'
-            f'"lyria_prompt": "A concise prompt (under 80 words) for instrumental background music that PERFECTLY matches the storyline mood and energy. '
-            f"The music must make viewers feel the SAME emotion as the video — if the ad is luxurious, the music is sophisticated; "
-            f"if the ad is adventurous, the music is thrilling; if the ad is heartwarming, the music is tender then uplifting. "
-            f"Must build progressively with the storyline arc — start engaging, build momentum, finish with an unforgettable crescendo. "
-            f"STRICTLY INSTRUMENTAL — NO vocals, NO lyrics, NO singing. "
-            f'Describe specific instruments, tempo (BPM), mood shifts per act, and dynamic range."\n'
-            f"}}\n\n"
-            f"CRITICAL RULES:\n"
-            f"- Each voiceover is ~{words_per_act} words for its own {CLIP_SEC}-second act\n"
-            f"- The 3 acts tell ONE connected story with natural progression\n"
-            f"- EVERY motion_prompt MUST have CONTINUOUS movement — NO static frames\n"
-            f"- Product MUST match reference image EXACTLY — all parts, wings, arms, components present\n"
-            f"- Different real-world location and time of day for each act\n"
-            f"- lyria_prompt MUST be instrumental only — NO vocals, NO lyrics\n"
-            f"- lyria_prompt MUST match the storyline mood EXACTLY — same emotion, same energy, same arc\n"
-            f"- The music should make the viewer feel what the video shows — it's the emotional backbone of the ad"
-        )
-        response = await _retry_generate_content(
-            client,
-            STORYLINE_MODEL,
-            prompt,
-            config=types.GenerateContentConfig(max_output_tokens=8192),
-            label="storyline",
-        )
-        raw = response.text.strip()
-        if raw.startswith("```"):
-            raw = raw.split("\n", 1)[1] if "\n" in raw else raw[3:]
-            raw = raw.rsplit("```", 1)[0]
-        import json as _json
-
-        result = _json.loads(raw)
-
-        # Build combined storyline from per-act voiceovers
-        acts = result.get("acts", [])
-        combined_vo = " ".join(act.get("voiceover", "") for act in acts)
-        result["storyline"] = combined_vo
-        return result
-
-    except Exception as e:
-        log_message(f"Storyline failed, using fallback: {e}", Severity.WARNING)
-        return {
-            "storyline": (
-                f"Some things you just know the moment you see them. "
-                f"The {product_name} fits into your world like it was always there. "
-                f"{company_name}. Made for moments like these."
-            ),
-            "acts": [
-                {
-                    "act_number": 1,
-                    "scene_description": f"Bright morning. {product_name} revealed on a sunlit surface. Clean, fresh, vibrant daylight",
-                    "end_scene_description": f"Close-up of {product_name} with all details visible in bright natural light",
-                    "motion_prompt": f"Slow orbit around {product_name} in bright daylight. Camera continuously circles. Light shifts as camera moves. Bright to dramatic shadow transition.",
-                    "voiceover": f"Some things you just know the moment you see them. The {product_name} needs no introduction.",
-                },
-                {
-                    "act_number": 2,
-                    "scene_description": f"Golden hour outdoors. {product_name} in action, being used in a stunning landscape. Warm amber tones, wind visible",
-                    "end_scene_description": f"Wide sweeping view with {product_name} against a dramatic golden sky",
-                    "motion_prompt": f"Sweeping drone-style tracking shot following {product_name} in golden hour landscape. Continuous movement, dramatic light shifts. Wind in environment.",
-                    "voiceover": f"The {product_name} fits into your world like it was always there. Effortlessly extraordinary.",
-                },
-                {
-                    "act_number": 3,
-                    "scene_description": f"Dramatic evening or night. {product_name} hero shot with moody lighting. Neon or city lights reflecting off product",
-                    "end_scene_description": f"Final frame: {product_name} centered, {company_name} brand name visible. Cinematic closing",
-                    "motion_prompt": f"Slow cinematic push-in toward {product_name} in dramatic evening light. Camera glides continuously. Lights shift from warm to cool. Brand name appears.",
-                    "voiceover": f"{company_name}. Made for moments like these. The pursuit of extraordinary.",
-                },
-            ],
-        }
-
-
-async def _generate_single_veo_clip(
-    prompt: str,
-    start_frame_gcs_uri: str,
-    clip_duration: int = 6,
-    end_frame_gcs_uri: str | None = None,
-    label: str = "clip",
-) -> bytes | None:
-    """Generates a single VEO video clip from a keyframe image."""
-    mode = "interpolation" if end_frame_gcs_uri else "i2v"
-    try:
-        client = genai.Client(
-            vertexai=True, project=GOOGLE_CLOUD_PROJECT, location="global"
-        )
-        img_mime = "image/png"
-
-        last_frame = None
-        if end_frame_gcs_uri:
-            last_frame = types.Image(
-                gcs_uri=end_frame_gcs_uri, mime_type=img_mime
-            )
-
-        veo_config = types.GenerateVideosConfig(
-            number_of_videos=1,
-            duration_seconds=clip_duration,
-            aspect_ratio="16:9",
-            last_frame=last_frame,
-            generate_audio=False,
-            person_generation="allow_all",
-        )
-
-        log_message(
-            f"VEO {label} ({mode}): submitting {clip_duration}s clip...",
-            Severity.INFO,
-        )
-
-        operation = None
-        for veo_attempt in range(3):
-            try:
-                operation = client.models.generate_videos(
-                    model=VEO_MODEL,
-                    prompt=prompt,
-                    image=types.Image(
-                        gcs_uri=start_frame_gcs_uri, mime_type=img_mime
-                    ),
-                    config=veo_config,
-                )
-                break
-            except Exception as submit_err:
-                if "429" in str(submit_err) or "RESOURCE_EXHAUSTED" in str(
-                    submit_err
-                ):
-                    backoff = (2**veo_attempt) * 5 + random.uniform(0, 3)
-                    log_message(
-                        f"VEO {label}: 429 on submit, backoff {backoff:.1f}s (attempt {veo_attempt+1}/3)",
-                        Severity.WARNING,
-                    )
-                    await asyncio.sleep(backoff)
-                else:
-                    raise
-        if not operation:
-            log_message(
-                f"VEO {label} ({mode}): failed to submit after 3 retries",
-                Severity.ERROR,
-            )
-            return None
-
-        for poll in range(80):
-            if operation.done:
-                break
-            await asyncio.sleep(10)
-            operation = client.operations.get(operation)
-
-        if not operation.done:
-            log_message(
-                f"VEO {label} ({mode}): timed out after {80 * 10}s polling",
-                Severity.ERROR,
-            )
-            return None
-        if operation.error:
-            log_message(
-                f"VEO {label} ({mode}): operation error: {operation.error}",
-                Severity.ERROR,
-            )
-            return None
-        if not operation.response or not operation.response.generated_videos:
-            log_message(
-                f"VEO {label} ({mode}): no videos in response", Severity.ERROR
-            )
-            return None
-
-        generated = operation.response.generated_videos[0]
-        if not generated.video or not generated.video.video_bytes:
-            log_message(
-                f"VEO {label} ({mode}): generated video has no bytes",
-                Severity.ERROR,
-            )
-            return None
-
-        log_message(
-            f"VEO {label} ({mode}): success, {len(generated.video.video_bytes):,} bytes",
-            Severity.INFO,
-        )
-        return generated.video.video_bytes
-    except Exception as e:
-        log_message(f"VEO {label} ({mode}) exception: {e}", Severity.ERROR)
-        return None
-
-
-async def _generate_lyria_music(
-    lyria_prompt: str, product_name: str
-) -> bytes | None:
-    """Generates instrumental background music using Lyria from the storyline's lyria_prompt."""
-    try:
-        client = genai.Client(
-            vertexai=True, project=GOOGLE_CLOUD_PROJECT, location="global"
-        )
-
-        if not lyria_prompt or len(lyria_prompt) < 20:
-            lyria_prompt = (
-                f"Cinematic instrumental that builds with the story — starts with intrigue and sophistication, "
-                f"builds momentum with layered instruments, and finishes with a powerful, unforgettable crescendo. "
-                f"Match the vibe of a premium {product_name} commercial — captivating from the first note, "
-                f"impossible to skip. Rich textures, dynamic builds, emotional depth. "
-                f"STRICTLY INSTRUMENTAL — no vocals, no singing, no humming."
-            )
-
-        log_message(f"Lyria prompt: {lyria_prompt[:100]}...", Severity.INFO)
-
-        # Generate music with Lyria via generate_content API
-        response = await _retry_generate_content(
-            client,
-            LYRIA_MODEL,
-            lyria_prompt,
-            config=types.GenerateContentConfig(
-                response_modalities=["AUDIO", "TEXT"]
-            ),
-            label="lyria-music",
-        )
-        for part in response.parts:
-            if part.inline_data and part.inline_data.data:
-                log_message(
-                    f"Lyria music generated: {len(part.inline_data.data) // 1024} KB",
-                    Severity.INFO,
-                )
-                return part.inline_data.data
-
-        log_message("Lyria returned no audio", Severity.WARNING)
-        return None
-    except Exception as e:
-        log_message(f"Lyria music generation failed: {e}", Severity.ERROR)
-        return None
-
-
-async def _generate_voiceover_audio(script: str) -> bytes | None:
-    """Generates voiceover audio using Cloud TTS Chirp3-HD with a deep luxury male voice."""
-    from google.cloud import texttospeech
-
-    for attempt in range(3):
-        try:
-            client = texttospeech.TextToSpeechClient()
-            response = client.synthesize_speech(
-                input=texttospeech.SynthesisInput(text=script),
-                voice=texttospeech.VoiceSelectionParams(
-                    language_code="en-US",
-                    name=f"en-US-Chirp3-HD-{GEMINI_TTS_VOICE}",
-                ),
-                audio_config=texttospeech.AudioConfig(
-                    audio_encoding=texttospeech.AudioEncoding.MP3,
-                    speaking_rate=1.0,
-                ),
-            )
-            if response.audio_content:
-                log_message(
-                    f"Voiceover generated: {len(response.audio_content)} bytes",
-                    Severity.INFO,
-                )
-                return response.audio_content
-        except Exception as e:
-            log_message(
-                f"TTS attempt {attempt + 1}/3 failed: {e}", Severity.WARNING
-            )
-        if attempt < 2:
-            await asyncio.sleep(2)
-    return None
-
-
-def _stitch_videos(clip_bytes_list: list[bytes]) -> bytes | None:
-    """Stitches video clips with crossfade transitions using ffmpeg."""
-    import subprocess
-
-    if len(clip_bytes_list) == 1:
-        return clip_bytes_list[0]
-
-    clip_paths = []
-    out_path = "/tmp/_stitched_output.mp4"
-    try:
-        for i, clip in enumerate(clip_bytes_list):
-            path = f"/tmp/_stitch_clip_{i}.mp4"
-            with open(path, "wb") as f:
-                f.write(clip)
-            clip_paths.append(path)
-
-        # Simple concat with ffmpeg
-        list_file = "/tmp/_concat_list.txt"
-        with open(list_file, "w") as f:
-            f.writelines(f"file '{p}'\n" for p in clip_paths)
-
-        cmd = [
-            "ffmpeg",
-            "-y",
-            "-f",
-            "concat",
-            "-safe",
-            "0",
-            "-i",
-            list_file,
-            "-c",
-            "copy",
-            out_path,
-        ]
-        result = subprocess.run(cmd, capture_output=True, timeout=60)
-        if result.returncode == 0:
-            with open(out_path, "rb") as f:
-                return f.read()
-    except Exception as e:
-        log_message(f"Stitch failed: {e}", Severity.WARNING)
-    finally:
-        for p in clip_paths + [out_path, "/tmp/_concat_list.txt"]:
-            try:
-                os.unlink(p)
-            except Exception:
-                pass
-    return clip_bytes_list[0] if clip_bytes_list else None
-
-
-def _mix_audio_onto_video(
-    video_bytes: bytes, voiceover_bytes: bytes | None, music_bytes: bytes | None
-) -> bytes:
-    """Mixes voiceover (100% volume) and Lyria music (15% volume) onto video using ffmpeg.
-    Voiceover and music are trimmed to match video duration exactly."""
-    import subprocess
-
-    vid_path = "/tmp/_mix_video.mp4"
-    vo_path = "/tmp/_mix_vo.mp3"
-    music_path = "/tmp/_mix_music.wav"
-    out_path = "/tmp/_mix_output.mp4"
-
-    try:
-        with open(vid_path, "wb") as f:
-            f.write(video_bytes)
-
-        # Get video duration for precise trimming
-        probe = subprocess.run(
-            [
-                "ffprobe",
-                "-v",
-                "error",
-                "-show_entries",
-                "format=duration",
-                "-of",
-                "default=noprint_wrappers=1:nokey=1",
-                vid_path,
-            ],
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-        video_duration = (
-            float(probe.stdout.strip()) if probe.returncode == 0 else 24.0
-        )
-        log_message(
-            f"Video duration for audio mix: {video_duration}s", Severity.INFO
-        )
-
-        inputs = ["-i", vid_path]
-
-        if voiceover_bytes:
-            with open(vo_path, "wb") as f:
-                f.write(voiceover_bytes)
-            inputs.extend(["-i", vo_path])
-
-        if music_bytes:
-            with open(music_path, "wb") as f:
-                f.write(music_bytes)
-            inputs.extend(["-i", music_path])
-
-        if not voiceover_bytes and not music_bytes:
-            return video_bytes
-
-        # Build filter complex — trim all audio to video duration
-        # Voiceover at 100%, Lyria music at 15%
-        filter_complex = ""
-        mix_inputs = []
-        audio_idx = 1
-
-        if voiceover_bytes:
-            filter_complex += f"[{audio_idx}:a]atrim=0:{video_duration},asetpts=PTS-STARTPTS,aresample=48000,volume=1.5,afade=t=out:st={video_duration - 1.5}:d=1.5[vo];"
-            mix_inputs.append("[vo]")
-            audio_idx += 1
-
-        if music_bytes:
-            filter_complex += f"[{audio_idx}:a]atrim=0:{video_duration},asetpts=PTS-STARTPTS,aresample=48000,volume=0.30,afade=t=in:st=0:d=1.5,afade=t=out:st={video_duration - 0.5}:d=0.5[music];"
-            mix_inputs.append("[music]")
-            audio_idx += 1
-
-        if len(mix_inputs) == 1:
-            filter_complex = filter_complex.rstrip(";")
-            label = mix_inputs[0].strip("[]")
-            filter_complex = filter_complex.replace(f"[{label}]", "[aout]")
-        else:
-            filter_complex += f"{''.join(mix_inputs)}amix=inputs={len(mix_inputs)}:duration=longest:dropout_transition=0[aout]"
-
-        cmd = [
-            "ffmpeg",
-            "-y",
-            *inputs,
-            "-filter_complex",
-            filter_complex,
-            "-map",
-            "0:v",
-            "-map",
-            "[aout]",
-            "-c:v",
-            "copy",
-            "-c:a",
-            "aac",
-            "-b:a",
-            "192k",
-            "-movflags",
-            "+faststart",
-            out_path,
-        ]
-
-        result = subprocess.run(cmd, capture_output=True, timeout=120)
-        if result.returncode == 0:
-            with open(out_path, "rb") as f:
-                return f.read()
-        else:
-            log_message(
-                f"Audio mix failed: {result.stderr.decode()[:300]}",
-                Severity.WARNING,
-            )
-            return video_bytes
-    except Exception as e:
-        log_message(f"Audio mix error: {e}", Severity.WARNING)
-        return video_bytes
-    finally:
-        for p in [vid_path, vo_path, music_path, out_path]:
-            try:
-                os.unlink(p)
-            except Exception:
-                pass
 
 
 def _overlay_logo_on_video(
@@ -3237,347 +2568,50 @@ def _overlay_logo_on_video(
 ) -> bytes:
     """Overlays logo on video top-right corner using ffmpeg. Preserves transparency."""
     import subprocess
+    import tempfile
 
     try:
-        vid_path = "/tmp/_logo_video.mp4"
-        logo_path = "/tmp/_logo.png"
-        out_path = "/tmp/_logo_output.mp4"
+        # Use a per-call temporary directory so parallel renders never
+        # overwrite each other's files.
+        with tempfile.TemporaryDirectory(prefix="logo_overlay_") as tmp_dir:
+            vid_path = os.path.join(tmp_dir, "video.mp4")
+            logo_path = os.path.join(tmp_dir, "logo.png")
+            out_path = os.path.join(tmp_dir, "output.mp4")
 
-        with open(vid_path, "wb") as f:
-            f.write(video_bytes)
-        with open(logo_path, "wb") as f:
-            f.write(logo_bytes)
-
-        cmd = [
-            "ffmpeg",
-            "-y",
-            "-i",
-            vid_path,
-            "-i",
-            logo_path,
-            "-filter_complex",
-            f"[1:v]scale=iw*0.15:-1,format=rgba,colorchannelmixer=aa={opacity}[logo];"
-            f"[0:v][logo]overlay=W-w-20:20[out]",
-            "-map",
-            "[out]",
-            "-map",
-            "0:a?",
-            "-c:v",
-            "libx264",
-            "-preset",
-            "fast",
-            "-c:a",
-            "copy",
-            out_path,
-        ]
-        result = subprocess.run(cmd, capture_output=True, timeout=60)
-        if result.returncode == 0:
-            with open(out_path, "rb") as f:
-                return f.read()
-        return video_bytes
-    except Exception:
-        return video_bytes
-    finally:
-        for p in [vid_path, logo_path, out_path]:
-            try:
-                os.unlink(p)
-            except Exception:
-                pass
-
-
-def _add_text_overlays(
-    video_bytes: bytes,
-    company_name: str,
-    tagline: str,
-    video_duration: float,
-    product_name: str = "",
-    price: str = "",
-) -> bytes:
-    """Adds cinematic text overlays: brand + product at start, tagline mid-video, price near end."""
-    import subprocess
-
-    vid_path = "/tmp/_text_video.mp4"
-    out_path = "/tmp/_text_output.mp4"
-
-    try:
-        with open(vid_path, "wb") as f:
-            f.write(video_bytes)
-
-        def _sanitize(text):
-            return (
-                text.replace("'", "")
-                .replace(":", "")
-                .replace("\\", "")
-                .replace('"', "")
-            )
-
-        safe_company = _sanitize(company_name)
-        safe_product = _sanitize(product_name)[:40] if product_name else ""
-        safe_tagline = _sanitize(tagline)[:50] if tagline else ""
-        safe_price = _sanitize(price) if price else ""
-
-        filters = []
-        # Brand name — bottom-left, fades in at 0.5s, stays for 4s
-        filters.append(
-            f"drawtext=text='{safe_company}':fontsize=36:fontcolor=white:borderw=2:bordercolor=black@0.6"
-            f":x=40:y=h-80:enable='between(t,0.5,5)':alpha='if(lt(t,1.5),min(1,(t-0.5)),if(gt(t,4),max(0,1-(t-4)),1))'"
-        )
-        # Product name — below brand, fades in slightly after
-        if safe_product:
-            filters.append(
-                f"drawtext=text='{safe_product}':fontsize=24:fontcolor=white@0.9:borderw=1:bordercolor=black@0.4"
-                f":x=40:y=h-50:enable='between(t,1,5.5)':alpha='if(lt(t,2),min(1,(t-1)),if(gt(t,4.5),max(0,1-(t-4.5)),1))'"
-            )
-        # Tagline — bottom center, appears mid-video for 5s
-        if safe_tagline:
-            mid = video_duration / 2 - 1
-            end = mid + 5
-            filters.append(
-                f"drawtext=text='{safe_tagline}':fontsize=28:fontcolor=white:borderw=2:bordercolor=black@0.6"
-                f":x=(w-text_w)/2:y=h-50:enable='between(t,{mid},{end})':alpha='if(lt(t,{mid+1}),min(1,(t-{mid})),if(gt(t,{end-1}),max(0,1-(t-{end-1})),1))'"
-            )
-        # Price — bottom-right, appears in last 6 seconds
-        if safe_price:
-            price_start = video_duration - 6
-            filters.append(
-                f"drawtext=text='{safe_price}':fontsize=32:fontcolor=white:borderw=2:bordercolor=black@0.6"
-                f":x=w-text_w-40:y=h-50:enable='between(t,{price_start},{video_duration})'"
-                f":alpha='min(1,(t-{price_start})*2)'"
-            )
-
-        filter_str = ",".join(filters)
-        cmd = [
-            "ffmpeg",
-            "-y",
-            "-i",
-            vid_path,
-            "-vf",
-            filter_str,
-            "-c:a",
-            "copy",
-            "-c:v",
-            "libx264",
-            "-preset",
-            "fast",
-            "-movflags",
-            "+faststart",
-            out_path,
-        ]
-        result = subprocess.run(cmd, capture_output=True, timeout=60)
-        if result.returncode == 0:
-            with open(out_path, "rb") as f:
-                return f.read()
-        log_message(
-            f"Text overlay failed: {result.stderr.decode()[:200]}",
-            Severity.WARNING,
-        )
-        return video_bytes
-    except Exception as e:
-        log_message(f"Text overlay error: {e}", Severity.WARNING)
-        return video_bytes
-    finally:
-        for p in [vid_path, out_path]:
-            try:
-                os.unlink(p)
-            except Exception:
-                pass
-
-
-def _add_end_card(
-    video_bytes: bytes,
-    logo_bytes: bytes | None,
-    company_name: str,
-    tagline: str,
-    duration: float = 3.0,
-    product_bytes: bytes | None = None,
-) -> bytes:
-    """Appends a branded end card: dark background, product image, logo, company name, tagline."""
-    import subprocess
-
-    vid_path = "/tmp/_endcard_video.mp4"
-    logo_path = "/tmp/_endcard_logo.png"
-    product_path = "/tmp/_endcard_product.png"
-    card_path = "/tmp/_endcard.mp4"
-    out_path = "/tmp/_endcard_output.mp4"
-
-    try:
-        with open(vid_path, "wb") as f:
-            f.write(video_bytes)
-
-        # Get video dimensions
-        probe = subprocess.run(
-            [
-                "ffprobe",
-                "-v",
-                "error",
-                "-select_streams",
-                "v:0",
-                "-show_entries",
-                "stream=width,height,r_frame_rate",
-                "-of",
-                "csv=p=0",
-                vid_path,
-            ],
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-        parts = probe.stdout.strip().split(",")
-        w, h = int(parts[0]), int(parts[1])
-
-        safe_company = company_name.replace("'", "").replace(":", "")
-        safe_tagline = (
-            (tagline.replace("'", "").replace(":", "")[:50]) if tagline else ""
-        )
-
-        inputs = [
-            "-f",
-            "lavfi",
-            "-i",
-            f"color=c=black:s={w}x{h}:d={duration}:r=24",
-        ]
-        overlay_idx = 1
-
-        # Add product image input
-        has_product = False
-        if product_bytes:
-            with open(product_path, "wb") as f:
-                f.write(product_bytes)
-            inputs.extend(["-i", product_path])
-            has_product = True
-            product_input_idx = overlay_idx
-            overlay_idx += 1
-
-        # Add logo input
-        has_logo = False
-        if logo_bytes:
+            with open(vid_path, "wb") as f:
+                f.write(video_bytes)
             with open(logo_path, "wb") as f:
                 f.write(logo_bytes)
-            inputs.extend(["-i", logo_path])
-            has_logo = True
-            logo_input_idx = overlay_idx
-            overlay_idx += 1
 
-        # Silent audio
-        inputs.extend(
-            ["-f", "lavfi", "-i", f"anullsrc=r=48000:cl=stereo:d={duration}"]
-        )
-        audio_idx = overlay_idx
-
-        # Build filter: product on left, logo+text on right
-        filter_complex = ""
-        current_label = "0:v"
-
-        if has_product:
-            filter_complex += (
-                f"[{product_input_idx}:v]scale=-1:{int(h*0.6)}[prod];"
-            )
-            filter_complex += (
-                f"[{current_label}][prod]overlay=W*0.08:(H-h)/2[withprod];"
-            )
-            current_label = "withprod"
-
-        if has_logo:
-            filter_complex += f"[{logo_input_idx}:v]scale=-1:{h//6}[logo];"
-            logo_x = "W*0.65" if has_product else "(W-w)/2"
-            logo_y = "H*0.25" if has_product else "H*0.3"
-            filter_complex += (
-                f"[{current_label}][logo]overlay={logo_x}:{logo_y}[withlogo];"
-            )
-            current_label = "withlogo"
-
-        # Text: company name + tagline
-        text_x = "w*0.65" if has_product else "(w-text_w)/2"
-        filter_complex += (
-            f"[{current_label}]drawtext=text='{safe_company}':fontsize=40:fontcolor=white"
-            f":x={text_x}:y=h*0.55:enable='between(t,0.3,{duration})'"
-            f":alpha='min(1,(t-0.3)*2)'"
-        )
-        if safe_tagline:
-            filter_complex += (
-                f",drawtext=text='{safe_tagline}':fontsize=24:fontcolor=white@0.8"
-                f":x={text_x}:y=h*0.65:enable='between(t,0.8,{duration})'"
-                f":alpha='min(1,(t-0.8)*2)'"
-            )
-        filter_complex += "[out]"
-
-        cmd = [
-            "ffmpeg",
-            "-y",
-            *inputs,
-            "-filter_complex",
-            filter_complex,
-            "-map",
-            "[out]",
-            "-map",
-            f"{audio_idx}:a",
-            "-c:v",
-            "libx264",
-            "-preset",
-            "fast",
-            "-c:a",
-            "aac",
-            "-shortest",
-            card_path,
-        ]
-
-        result = subprocess.run(cmd, capture_output=True, timeout=30)
-        if result.returncode != 0:
-            log_message(
-                f"End card generation failed: {result.stderr.decode()[:200]}",
-                Severity.WARNING,
-            )
+            cmd = [
+                "ffmpeg",
+                "-y",
+                "-i",
+                vid_path,
+                "-i",
+                logo_path,
+                "-filter_complex",
+                f"[1:v]scale=iw*0.15:-1,format=rgba,colorchannelmixer=aa={opacity}[logo];"
+                f"[0:v][logo]overlay=W-w-20:20[out]",
+                "-map",
+                "[out]",
+                "-map",
+                "0:a?",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "fast",
+                "-c:a",
+                "copy",
+                out_path,
+            ]
+            result = subprocess.run(cmd, capture_output=True, timeout=60)
+            if result.returncode == 0:
+                with open(out_path, "rb") as f:
+                    return f.read()
             return video_bytes
-
-        # Concat video + end card
-        list_file = "/tmp/_endcard_list.txt"
-        with open(list_file, "w") as f:
-            f.write(f"file '{vid_path}'\nfile '{card_path}'\n")
-
-        concat_cmd = [
-            "ffmpeg",
-            "-y",
-            "-f",
-            "concat",
-            "-safe",
-            "0",
-            "-i",
-            list_file,
-            "-c:v",
-            "libx264",
-            "-preset",
-            "fast",
-            "-c:a",
-            "aac",
-            "-movflags",
-            "+faststart",
-            out_path,
-        ]
-        result = subprocess.run(concat_cmd, capture_output=True, timeout=60)
-        if result.returncode == 0:
-            with open(out_path, "rb") as f:
-                return f.read()
-        log_message(
-            f"End card concat failed: {result.stderr.decode()[:200]}",
-            Severity.WARNING,
-        )
+    except Exception:
         return video_bytes
-    except Exception as e:
-        log_message(f"End card error: {e}", Severity.WARNING)
-        return video_bytes
-    finally:
-        for p in [
-            vid_path,
-            logo_path,
-            product_path,
-            card_path,
-            out_path,
-            "/tmp/_endcard_list.txt",
-        ]:
-            try:
-                os.unlink(p)
-            except Exception:
-                pass
 
 
 def _add_end_card_overlay(
@@ -3585,108 +2619,108 @@ def _add_end_card_overlay(
 ) -> bytes:
     """Overlays brand name, tagline, and price on the last 3 seconds of the video — no separate end card."""
     import subprocess
-
-    vid_path = "/tmp/_endoverlay_video.mp4"
-    out_path = "/tmp/_endoverlay_output.mp4"
+    import tempfile
 
     try:
-        with open(vid_path, "wb") as f:
-            f.write(video_bytes)
+        # Per-call temporary directory avoids races between parallel renders.
+        with tempfile.TemporaryDirectory(prefix="end_overlay_") as tmp_dir:
+            vid_path = os.path.join(tmp_dir, "video.mp4")
+            out_path = os.path.join(tmp_dir, "output.mp4")
 
-        probe = subprocess.run(
-            [
-                "ffprobe",
-                "-v",
-                "error",
-                "-show_entries",
-                "format=duration",
-                "-of",
-                "default=noprint_wrappers=1:nokey=1",
+            with open(vid_path, "wb") as f:
+                f.write(video_bytes)
+
+            probe = subprocess.run(
+                [
+                    "ffprobe",
+                    "-v",
+                    "error",
+                    "-show_entries",
+                    "format=duration",
+                    "-of",
+                    "default=noprint_wrappers=1:nokey=1",
+                    vid_path,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            duration = (
+                float(probe.stdout.strip()) if probe.returncode == 0 else 10.0
+            )
+            start = max(0, duration - 3)
+
+            def _text_file(name: str, text: str) -> str:
+                # drawtext reads overlay text from a file (textfile=) with
+                # expansion disabled, so user-provided text is never parsed
+                # as ffmpeg filter syntax.
+                path = os.path.join(tmp_dir, f"{name}.txt")
+                with open(path, "w", encoding="utf-8") as text_out:
+                    text_out.write(text)
+                return path
+
+            filters = []
+            # Semi-transparent dark bar at bottom for readability
+            filters.append(
+                f"drawbox=x=0:y=ih*0.75:w=iw:h=ih*0.25:color=black@0.5:t=fill"
+                f":enable='between(t,{start},{duration})'"
+            )
+            # Brand name — large, center
+            company_file = _text_file("company", company_name)
+            filters.append(
+                f"drawtext=textfile='{company_file}':expansion=none"
+                f":fontsize=44:fontcolor=white"
+                f":x=(w-text_w)/2:y=h*0.78:enable='between(t,{start},{duration})'"
+                f":alpha='min(1,(t-{start})*3)'"
+            )
+            # Tagline — below brand
+            if tagline:
+                tagline_file = _text_file("tagline", tagline[:50])
+                filters.append(
+                    f"drawtext=textfile='{tagline_file}':expansion=none"
+                    f":fontsize=26:fontcolor=white@0.9"
+                    f":x=(w-text_w)/2:y=h*0.87:enable='between(t,{start+0.5},{duration})'"
+                    f":alpha='min(1,(t-{start+0.5})*3)'"
+                )
+            # Price — bottom right
+            if product_price:
+                price_file = _text_file("price", product_price)
+                filters.append(
+                    f"drawtext=textfile='{price_file}':expansion=none"
+                    f":fontsize=32:fontcolor=white"
+                    f":x=w-text_w-30:y=h*0.92:enable='between(t,{start+0.5},{duration})'"
+                    f":alpha='min(1,(t-{start+0.5})*3)'"
+                )
+
+            cmd = [
+                "ffmpeg",
+                "-y",
+                "-i",
                 vid_path,
-            ],
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-        duration = (
-            float(probe.stdout.strip()) if probe.returncode == 0 else 24.0
-        )
-        start = max(0, duration - 3)
-
-        def _s(text):
-            return (
-                text.replace("'", "")
-                .replace(":", "")
-                .replace("\\", "")
-                .replace('"', "")
+                "-vf",
+                ",".join(filters),
+                "-c:a",
+                "copy",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "fast",
+                "-movflags",
+                "+faststart",
+                out_path,
+            ]
+            result = subprocess.run(cmd, capture_output=True, timeout=60)
+            if result.returncode == 0:
+                with open(out_path, "rb") as f:
+                    return f.read()
+            log_message(
+                f"End card overlay failed: {result.stderr.decode()[:200]}",
+                Severity.WARNING,
             )
-
-        safe_company = _s(company_name)
-        safe_tagline = _s(tagline)[:50] if tagline else ""
-        safe_price = _s(product_price) if product_price else ""
-
-        filters = []
-        # Semi-transparent dark bar at bottom for readability
-        filters.append(
-            f"drawbox=x=0:y=ih*0.75:w=iw:h=ih*0.25:color=black@0.5:t=fill"
-            f":enable='between(t,{start},{duration})'"
-        )
-        # Brand name — large, center
-        filters.append(
-            f"drawtext=text='{safe_company}':fontsize=44:fontcolor=white"
-            f":x=(w-text_w)/2:y=h*0.78:enable='between(t,{start},{duration})'"
-            f":alpha='min(1,(t-{start})*3)'"
-        )
-        # Tagline — below brand
-        if safe_tagline:
-            filters.append(
-                f"drawtext=text='{safe_tagline}':fontsize=26:fontcolor=white@0.9"
-                f":x=(w-text_w)/2:y=h*0.87:enable='between(t,{start+0.5},{duration})'"
-                f":alpha='min(1,(t-{start+0.5})*3)'"
-            )
-        # Price — bottom right
-        if safe_price:
-            filters.append(
-                f"drawtext=text='{safe_price}':fontsize=32:fontcolor=white"
-                f":x=w-text_w-30:y=h*0.92:enable='between(t,{start+0.5},{duration})'"
-                f":alpha='min(1,(t-{start+0.5})*3)'"
-            )
-
-        cmd = [
-            "ffmpeg",
-            "-y",
-            "-i",
-            vid_path,
-            "-vf",
-            ",".join(filters),
-            "-c:a",
-            "copy",
-            "-c:v",
-            "libx264",
-            "-preset",
-            "fast",
-            "-movflags",
-            "+faststart",
-            out_path,
-        ]
-        result = subprocess.run(cmd, capture_output=True, timeout=60)
-        if result.returncode == 0:
-            with open(out_path, "rb") as f:
-                return f.read()
-        log_message(
-            f"End card overlay failed: {result.stderr.decode()[:200]}",
-            Severity.WARNING,
-        )
-        return video_bytes
+            return video_bytes
     except Exception as e:
         log_message(f"End card overlay error: {e}", Severity.WARNING)
         return video_bytes
-    finally:
-        for p in [vid_path, out_path]:
-            try:
-                os.unlink(p)
-            except Exception:
-                pass
 
 
 async def _generate_full_video_ad(
@@ -3696,7 +2730,7 @@ async def _generate_full_video_ad(
     product_name: str,
     tool_context: ToolContext,
 ) -> bytes | None:
-    """Single-shot video ad using Gemini Omni model (bouncybohr).
+    """Single-shot video ad using the Gemini Omni model.
 
     Generates a complete 10-second video ad with voiceover narration
     and background music in ONE API call. Replaces the previous
@@ -3929,9 +2963,9 @@ async def _generate_full_video_ad(
 
     # End card overlay — brand name on the last 3 seconds
     campaign_tagline = ""
-    if _CACHED_CAMPAIGNS_LIST:
+    if _session().campaigns:
         chosen = tool_context.state.get(CHOSEN_CAMPAIGN_IDEA_STATE_KEY, "")
-        for c in _CACHED_CAMPAIGNS_LIST:
+        for c in _session().campaigns:
             if c.name == chosen:
                 campaign_tagline = c.tagline or ""
                 break
@@ -4183,46 +3217,38 @@ async def generate_text_ad(
             short_name = " ".join(short_name.split()[:3])
         text_ad_data = {
             "headlines": [
+                _fit_to_limit(campaign.tagline, 30),
                 (
-                    campaign.tagline[:30]
-                    if len(campaign.tagline) <= 30
-                    else " ".join(campaign.tagline.split()[:4])
-                ),
-                (
-                    f"{short_name} by {company_name}"[:30]
+                    f"{short_name} by {company_name}"
                     if len(f"{short_name} by {company_name}") <= 30
-                    else short_name[:30]
+                    else _fit_to_limit(short_name, 30)
                 ),
-                f"Discover {short_name}"[:30],
+                _fit_to_limit(f"Discover {short_name}", 30),
             ],
             "descriptions": [
-                campaign.hook[:90],
-                f"Shop {short_name} by {company_name}. {campaign.tagline}"[:90],
-                f"{short_name} for {segment.name}. Learn more."[:90],
+                _fit_to_limit(campaign.hook, 90),
+                _fit_to_limit(
+                    f"Shop {short_name} by {company_name}. {campaign.tagline}",
+                    90,
+                ),
+                _fit_to_limit(
+                    f"{short_name} for {segment.name}. Learn more.", 90
+                ),
             ],
         }
 
-    def _smart_trim(text, limit):
-        if len(text) <= limit:
-            return text
-        trimmed = text[:limit]
-        last_space = trimmed.rfind(" ")
-        if last_space > limit * 0.5:
-            return trimmed[:last_space].rstrip(".,!? ")
-        return trimmed.rstrip(".,!? ")
-
     text_ad_data["headlines"] = [
-        _smart_trim(h, 30) for h in text_ad_data.get("headlines", [])
+        _fit_to_limit(h, 30) for h in text_ad_data.get("headlines", [])
     ]
     text_ad_data["descriptions"] = [
-        _smart_trim(d, 90) for d in text_ad_data.get("descriptions", [])
+        _fit_to_limit(d, 90) for d in text_ad_data.get("descriptions", [])
     ]
 
     # Save to GCS as JSON
     ts = int(time.time())
     safe_segment = segment.name.replace(" ", "_").replace("/", "_")[:30]
     filename = f"text_ad_{safe_segment}_{ts}.json"
-    blob_path = f"{OUTPUT_FOLDER}/{filename}"
+    blob_path = f"{_session().output_folder}/{filename}"
 
     ad_with_metadata = {
         "campaign": campaign.name,
@@ -4364,7 +3390,7 @@ async def publish_to_google_ads(
         storage_client = gcs_storage.Client(project=GOOGLE_CLOUD_PROJECT)
         bucket = storage_client.bucket(GOOGLE_CLOUD_BUCKET_ARTIFACTS)
         for blob in bucket.list_blobs(
-            prefix=f"{OUTPUT_FOLDER}/", max_results=50
+            prefix=f"{_session().output_folder}/", max_results=50
         ):
             uri = f"gs://{GOOGLE_CLOUD_BUCKET_ARTIFACTS}/{blob.name}"
             name = blob.name.split("/")[-1]
@@ -4383,7 +3409,7 @@ async def publish_to_google_ads(
             elif name.endswith(".mp4"):
                 video_uris.append(uri)
         log_message(
-            f"GCS scan for publish: {len(image_uris)} images, {len(video_uris)} videos in {OUTPUT_FOLDER}/",
+            f"GCS scan for publish: {len(image_uris)} images, {len(video_uris)} videos in {_session().output_folder}/",
             Severity.INFO,
         )
     except Exception as e:
@@ -4413,7 +3439,7 @@ async def publish_to_google_ads(
             storage_client = gcs_storage.Client(project=GOOGLE_CLOUD_PROJECT)
             bucket = storage_client.bucket(GOOGLE_CLOUD_BUCKET_ARTIFACTS)
             for blob in bucket.list_blobs(
-                prefix=f"{OUTPUT_FOLDER}/text_ad_", max_results=1
+                prefix=f"{_session().output_folder}/text_ad_", max_results=1
             ):
                 text_ad_json = json.loads(blob.download_as_text())
                 headlines = text_ad_json.get("headlines", [])
@@ -4423,14 +3449,14 @@ async def publish_to_google_ads(
             pass
     if not headlines:
         headlines = [
-            product_name[:30],
-            business_name[:30],
-            f"Discover {product_name}"[:30],
+            _fit_to_limit(product_name, 30),
+            _fit_to_limit(business_name, 30),
+            _fit_to_limit(f"Discover {product_name}", 30),
         ]
     if not descriptions:
         descriptions = [
-            f"Discover {product_name} by {business_name}."[:90],
-            f"Premium {product_name}. Shop now."[:90],
+            _fit_to_limit(f"Discover {product_name} by {business_name}.", 90),
+            _fit_to_limit(f"Premium {product_name}. Shop now.", 90),
         ]
 
     # Auto-square the logo if needed
@@ -4458,7 +3484,7 @@ async def publish_to_google_ads(
                         _canvas.paste(_img, (_px, _py))
                     _buf = _io.BytesIO()
                     _canvas.save(_buf, format="PNG")
-                    _sq_blob = f"{OUTPUT_FOLDER}/logo_square.png"
+                    _sq_blob = f"{_session().output_folder}/logo_square.png"
                     utils_gcs.upload_to_gcs(
                         GOOGLE_CLOUD_BUCKET_ARTIFACTS, _buf.getvalue(), _sq_blob
                     )
@@ -4477,10 +3503,12 @@ async def publish_to_google_ads(
         r"[^a-zA-Z0-9 \-]", "", product_name
     ).strip()[:80]
     clean_headlines = [
-        _clean_re.sub(r"[^\w\s.,!?$%&\-]", "", h)[:30] for h in headlines
+        _fit_to_limit(_clean_re.sub(r"[^\w\s.,!?$%&\-]", "", h), 30)
+        for h in headlines
     ]
     clean_descriptions = [
-        _clean_re.sub(r"[^\w\s.,!?$%&\-]", "", d)[:90] for d in descriptions
+        _fit_to_limit(_clean_re.sub(r"[^\w\s.,!?$%&\-]", "", d), 90)
+        for d in descriptions
     ]
 
     # Build payload matching create_pmax_campaign signature exactly
@@ -4550,9 +3578,11 @@ root_agent = Agent(
     name="marketing_agent",
     model="gemini-4-neon",
     instruction=_dynamic_instruction_provider,
-    description="Combined Marketing Campaign Agent for generating image ads and video ads. "
+    description="GenMedia Agentic Workflows agent for generating image ads and video ads. "
     "Combines retail analytics, trend analysis, brand-aware creative direction, "
     "and on-demand media generation.",
+    before_agent_callback=_before_agent_bind_session,
+    before_tool_callback=_before_tool_bind_session,
     tools=[
         # --- ADK Skills (on-demand expertise) ---
         _marketing_skills,

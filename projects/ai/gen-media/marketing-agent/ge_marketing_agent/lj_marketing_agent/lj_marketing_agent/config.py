@@ -15,9 +15,6 @@
 
 import os
 
-from google.genai import types as genai_types
-from google.genai.types import HarmBlockThreshold, HarmCategory
-
 BQ_DATASET: str = os.getenv("BQ_DATASET", "retail_analytics")
 
 PROJECT_ID = os.getenv("GOOGLE_CLOUD_PROJECT", "your-project-id")
@@ -26,27 +23,3 @@ LOCATION = os.getenv(
 )
 GEMINI_MODEL_NAME = os.getenv("MODEL_NAME", "gemini-4-neon")
 IMAGE_MODEL_NAME = os.getenv("IMAGE_MODEL_NAME", "gemini-3-pro-image")
-
-STANDARD_GENERATION_CONFIG = {
-    "response_mime_type": "application/json",
-    "temperature": 0.2,
-}
-
-PROTOTYPE_SAFETY_SETTINGS: list = [
-    genai_types.SafetySetting(
-        category=HarmCategory.HARM_CATEGORY_HATE_SPEECH,
-        threshold=HarmBlockThreshold.OFF,
-    ),
-    genai_types.SafetySetting(
-        category=HarmCategory.HARM_CATEGORY_DANGEROUS_CONTENT,
-        threshold=HarmBlockThreshold.OFF,
-    ),
-    genai_types.SafetySetting(
-        category=HarmCategory.HARM_CATEGORY_SEXUALLY_EXPLICIT,
-        threshold=HarmBlockThreshold.OFF,
-    ),
-    genai_types.SafetySetting(
-        category=HarmCategory.HARM_CATEGORY_HARASSMENT,
-        threshold=HarmBlockThreshold.OFF,
-    ),
-]

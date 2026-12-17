@@ -98,5 +98,3 @@ description: "Ad platform specifications and best practices. Covers Google Ads, 
   conversions
 - Brand awareness: target CPM
 - App installs: target CPI
-
-Read `references/platform-dimensions.md` for the complete dimensions reference.

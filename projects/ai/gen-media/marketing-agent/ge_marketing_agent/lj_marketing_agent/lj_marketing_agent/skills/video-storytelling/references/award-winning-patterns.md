@@ -37,7 +37,7 @@
 
 ## Music and Sound Design
 
-- Lyria music should BUILD across acts: ambient start → rhythmic middle →
+- Background music should BUILD across acts: ambient start → rhythmic middle →
   emotional peak
 - Voiceover volume 100%, music at 15% — music supports, never competes
 - Final 2 seconds: music resolves, voiceover lands the tagline

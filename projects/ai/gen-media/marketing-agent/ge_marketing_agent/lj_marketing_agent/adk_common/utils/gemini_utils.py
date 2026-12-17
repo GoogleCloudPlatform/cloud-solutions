@@ -18,14 +18,12 @@ import asyncio
 import datetime
 import mimetypes
 import random
-import time
 from typing import Any, cast
 
 from google import genai
-from google.api_core import exceptions as api_exceptions
 from google.auth import exceptions as auth_exceptions
+from google.genai import errors as genai_errors
 from google.genai import types
-from google.genai.types import HarmBlockThreshold, HarmCategory
 
 # from aiohttp import ClientError
 from .constants import get_required_env_var
@@ -65,7 +63,9 @@ def get_models_cloud_location() -> str:
 
 
 def get_google_genai_use_vertexai() -> bool:
-    return bool(get_required_env_var("GOOGLE_GENAI_USE_VERTEXAI"))
+    # bool("false") is True, so parse the string value explicitly.
+    value = get_required_env_var("GOOGLE_GENAI_USE_VERTEXAI")
+    return value.strip().lower() in ("1", "true", "yes")
 
 
 def get_image_default_aspect_ratio() -> str:
@@ -79,7 +79,7 @@ def get_gemini_client() -> genai.Client:
         A genai.Client instance or None if initialization fails.
     """
     # We do not cache the client globally because it binds to the current event loop.
-    # In environments like Reasoning Engine where loops might be recreated or distinct per request,
+    # In environments like Agent Runtime where loops might be recreated or distinct per request,
     # reusing a client created in a different loop causes "Future attached to a different loop" errors.
     try:
         return genai.Client(
@@ -94,27 +94,8 @@ def get_gemini_client() -> genai.Client:
         raise e
 
 
-SAFETY_SETTINGS = [
-    types.SafetySetting(
-        category=HarmCategory.HARM_CATEGORY_HATE_SPEECH,
-        threshold=HarmBlockThreshold.OFF,
-    ),
-    types.SafetySetting(
-        category=HarmCategory.HARM_CATEGORY_DANGEROUS_CONTENT,
-        threshold=HarmBlockThreshold.OFF,
-    ),
-    types.SafetySetting(
-        category=HarmCategory.HARM_CATEGORY_SEXUALLY_EXPLICIT,
-        threshold=HarmBlockThreshold.OFF,
-    ),
-    types.SafetySetting(
-        category=HarmCategory.HARM_CATEGORY_HARASSMENT,
-        threshold=HarmBlockThreshold.OFF,
-    ),
-]
-
+# Use the model's default safety filters (no blanket OFF thresholds).
 GENERATE_CONTENT_CONFIG = types.GenerateContentConfig(
-    safety_settings=SAFETY_SETTINGS,
     image_config=types.ImageConfig(
         aspect_ratio=get_image_default_aspect_ratio(),
     ),
@@ -359,12 +340,17 @@ async def _call_gemini_image_api(
                             "evaluation": evaluation,
                             "mime_type": mime_type,
                         }
-        except api_exceptions.ResourceExhausted as e:
+        except genai_errors.ClientError as e:
+            if e.code != 429:
+                log_message(
+                    f"Error in _call_gemini_image_api: {e}", Severity.ERROR
+                )
+                return {}
             log_message(
-                f"In _call_gemini_image_api received an api_exceptions.ResourceExhausted. Will attempt again: {e}",
+                f"In _call_gemini_image_api received a 429 (resource exhausted). Will attempt again: {e}",
                 Severity.WARNING,
             )
-            time.sleep(
+            await asyncio.sleep(
                 random.uniform(0, get_image_generation_retry_delay_seconds())
             )
             continue

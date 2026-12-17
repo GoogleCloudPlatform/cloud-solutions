@@ -12,3 +12,9 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+
+"""Re-exports the GenMedia Agentic Workflows root agent for ADK loaders."""
+
+from .lj_marketing_agent.agent import root_agent
+
+__all__ = ["root_agent"]

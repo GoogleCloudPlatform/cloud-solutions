@@ -15,6 +15,7 @@
 
 """Generates data_campaigns.xml dynamically using Gemini based on product info."""
 
+import os
 import re
 from xml.etree import ElementTree as ET
 
@@ -168,6 +169,21 @@ def _get_genai_client() -> genai.Client:
     )
 
 
+def _search_grounding_tool() -> types.Tool:
+    """Returns the web grounding tool selected by SEARCH_GROUNDING_TOOL.
+
+    `google_search` (default) uses Grounding with Google Search, which stores
+    queries and the context sent with them for up to 3 days. Set
+    `enterprise_web_search` to use Web Grounding for Enterprise, which doesn't
+    log customer data, when user-provided reference documents must not be
+    retained.
+    """
+    tool = os.getenv("SEARCH_GROUNDING_TOOL", "google_search").strip().lower()
+    if tool == "enterprise_web_search":
+        return types.Tool(enterprise_web_search=types.EnterpriseWebSearch())
+    return types.Tool(google_search=types.GoogleSearch())
+
+
 def _sanitize_xml_text_content(xml_string: str) -> str:
     """Escapes unescaped XML-special characters in text content between tags.
 
@@ -259,7 +275,7 @@ def generate_campaigns_xml(
     num_video_ads: int = 4,
     reference_guidelines: str = "",
 ) -> str:
-    """Uses Gemini 3.1 Pro with Google Search grounding to generate campaign XML.
+    """Uses Gemini with web grounding to generate campaign XML.
 
     First fetches current market trends for the product category, then generates
     trend-aware campaigns with real-world cultural context.
@@ -324,7 +340,7 @@ def generate_campaigns_xml(
                 ],
                 config=types.GenerateContentConfig(
                     max_output_tokens=32768,
-                    tools=[types.Tool(google_search=types.GoogleSearch())],
+                    tools=[_search_grounding_tool()],
                 ),
             )
         except Exception as e:

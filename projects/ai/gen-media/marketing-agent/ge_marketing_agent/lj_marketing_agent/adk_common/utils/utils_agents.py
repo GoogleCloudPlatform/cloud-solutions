@@ -31,7 +31,7 @@ from google.adk.tools.tool_context import ToolContext
 from google.genai import types
 
 from ..dtos.generated_media import GeneratedMedia
-from . import utils_gcs
+from . import url_safety, utils_gcs
 from .constants import get_required_env_var
 from .utils_logging import Severity, log_function_call, log_message
 
@@ -151,7 +151,9 @@ def check_asset_exists(
             "Is Public URL. Checking status and content-type.", Severity.DEBUG
         )
         try:
-            response = requests.head(reference, allow_redirects=True, timeout=5)
+            response = url_safety.fetch_public_url(
+                reference, method="HEAD", timeout=5
+            )
             if not response.ok:
                 log_message(
                     "Public URL check failed. Status: {response.status_code}",
@@ -185,7 +187,10 @@ def check_asset_exists(
             )
             return False, AssetRefType.NONE
 
-        except requests.exceptions.RequestException as e:
+        except (
+            requests.exceptions.RequestException,
+            url_safety.UnsafeUrlError,
+        ) as e:
             log_message(
                 f"Public URL check failed. Exception: {e}", Severity.ERROR
             )
@@ -276,7 +281,7 @@ def download_bytes_from_reference(reference: str) -> tuple[bytes, str | None]:
         mimetype, _ = mimetypes.guess_type(reference)
         asset = utils_gcs.download_bytes_from_gcs(reference)
     elif ref_type == AssetRefType.URL:
-        response = requests.get(reference, timeout=30)
+        response = url_safety.fetch_public_url(reference, timeout=30)
         response.raise_for_status()
         mimetype = response.headers.get("Content-Type")
         if not mimetype:
@@ -658,7 +663,7 @@ def get_genai_client(use_global: bool = False):
     """Get or create the GenAI client.
 
     Args:
-        use_global: If True, use 'global' location for gemini-3 models
+        use_global: If True, use 'global' location for global-endpoint Gemini models
     """
     global _genai_client, _genai_client_global
     from google import genai

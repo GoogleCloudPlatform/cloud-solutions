@@ -29,7 +29,7 @@ from .utils_logging import Severity, log_message
 
 AGENT_VERSION = get_required_env_var("AGENT_VERSION")
 GOOGLE_CLOUD_PROJECT = get_required_env_var("GOOGLE_CLOUD_PROJECT")
-USER_AGENT = f"cde/agentspace-tahoe-demo/{AGENT_VERSION}"
+USER_AGENT = f"cloud-solutions/genmedia-agentic-workflows/{AGENT_VERSION}"
 
 GCS_AUTHENTICATED_DOMAIN = "https://storage.cloud.google.com/"
 GCS_AUTHENTICATED_DOMAIN_SANS_PROTOCOL = "storage.cloud.google.com"
@@ -111,7 +111,7 @@ def upload_to_gcs(
     """Uploads a file to Google Cloud Storage
 
     Args:
-        bucket_path (str): Name of the GCS bucket/path (no tailing `/`).
+        bucket_path (str): Name of the GCS bucket/path (no trailing `/`).
         file_bytes (bytes): The file bytes to upload.
         destination_blob_name (str): Name of the object in the GCS bucket (can be /folder/file.png).
 
