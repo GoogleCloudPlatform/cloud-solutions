@@ -288,6 +288,12 @@
       "additionalBranchPrefix": "generative-media-shot-production-"
     },
     {
+      "matchFileNames": ["projects/gke-computeclass-preflight/**"],
+      "groupName": "gke-computeclass-preflight",
+      "commitMessagePrefix": "chore(deps): [gke-computeclass-preflight]",
+      "additionalBranchPrefix": "gke-computeclass-preflight-"
+    },
+    {
       "matchFileNames": ["projects/gke-crossgen-storage-aware-ccc/**"],
       "groupName": "gke-crossgen-storage-aware-ccc",
       "commitMessagePrefix": "chore(deps): [gke-crossgen-storage-aware-ccc]",
