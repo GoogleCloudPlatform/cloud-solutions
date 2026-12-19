@@ -1,0 +1,26 @@
+{
+  "eval_cases": [
+    {
+      "eval_case_id": "calculator_upload_guidance",
+      "prompt": {
+        "role": "user",
+        "parts": [
+          {
+            "text": "Hello, what formats can I upload from the Google Cloud Pricing Calculator?"
+          }
+        ]
+      }
+    },
+    {
+      "eval_case_id": "cff_v60_architecture_scope",
+      "prompt": {
+        "role": "user",
+        "parts": [
+          {
+            "text": "Which Cloud Foundation Fabric modules and validation checks do you run before I download the Terraform bundle?"
+          }
+        ]
+      }
+    }
+  ]
+}
