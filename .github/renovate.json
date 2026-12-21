@@ -244,6 +244,12 @@
       "additionalBranchPrefix": "dataflow-kafka-to-bigquery-"
     },
     {
+      "matchFileNames": ["projects/design-for-flexibility-and-efficiency/**"],
+      "groupName": "design-for-flexibility-and-efficiency",
+      "commitMessagePrefix": "chore(deps): [design-for-flexibility-and-efficiency]",
+      "additionalBranchPrefix": "design-for-flexibility-and-efficiency-"
+    },
+    {
       "matchFileNames": ["projects/dotnet-modernization-demo/**"],
       "groupName": "dotnet-modernization-demo",
       "commitMessagePrefix": "chore(deps): [dotnet-modernization-demo]",
